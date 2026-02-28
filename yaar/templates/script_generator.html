@@ -1,0 +1,1780 @@
+{% extends 'base.html' %}
+{% block title %}Configuration Generator{% endblock %}
+
+{% block main %}
+  <div class="container configuration-generator-page">
+    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">Configuration Generator</h1>
+        <p class="text-muted mb-0">Generate configuration files from full or partial templates.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-outline-secondary" id="resetGeneratorBtn">Reset</button>
+        <button type="button" class="btn btn-primary" id="generateConfigsBtn" disabled>Generate configurations</button>
+      </div>
+    </div>
+
+    <div class="alert alert-info d-none" id="generatorAlert" role="alert"></div>
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+          <div>
+            <h2 class="h5 mb-1">Device values</h2>
+            <div class="d-flex flex-wrap align-items-center gap-2 small">
+              <span class="text-muted">Template:</span>
+              <span class="fw-semibold" id="selectedTemplateName">No template selected</span>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="openTemplateModalBtn">
+                Select template
+              </button>
+              <span class="text-muted config-info-icon" id="configInfoIcon" title="Select a configuration to see details.">
+                <i class="bi bi-info-circle"></i>
+              </span>
+            </div>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <div class="dropdown">
+              <button type="button" class="btn btn-outline-secondary btn-sm dropdown-toggle" id="toolsDropdownBtn" data-bs-toggle="dropdown" data-bs-auto-close="outside">
+                Tools
+              </button>
+              <div class="dropdown-menu dropdown-menu-end p-2" aria-labelledby="toolsDropdownBtn">
+                <div class="form-check">
+                  <input class="form-check-input" type="checkbox" id="togglePresets" data-tool-toggle="presets">
+                  <label class="form-check-label" for="togglePresets">Presets</label>
+                </div>
+                <div class="form-check">
+                  <input class="form-check-input" type="checkbox" id="toggleCopyAll" data-tool-toggle="global">
+                  <label class="form-check-label" for="toggleCopyAll">Copy to all row</label>
+                </div>
+                <div class="form-check">
+                  <input class="form-check-input" type="checkbox" id="toggleSampleRow" data-tool-toggle="sample">
+                  <label class="form-check-label" for="toggleSampleRow">Sample row</label>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="importCsvBtn" disabled>
+              <i class="bi bi-file-earmark-spreadsheet"></i> Import CSV
+            </button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="exportTemplateBtn" disabled>
+              <i class="bi bi-download"></i> Export CSV template
+            </button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="exportValuesBtn" disabled>
+              <i class="bi bi-download"></i> Export values
+            </button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="addRowBtn" disabled>
+              <i class="bi bi-plus"></i> Add row
+            </button>
+          </div>
+        </div>
+        <div class="row g-2 align-items-end mb-3 d-none" id="presetsPanel">
+          <div class="col-12 col-lg-4">
+            <label class="form-label" for="presetNameInput">Preset name</label>
+            <input type="text" class="form-control form-control-sm" id="presetNameInput" placeholder="Site defaults">
+          </div>
+          <div class="col-12 col-lg-4">
+            <label class="form-label" for="presetSelect">Saved presets</label>
+            <select class="form-select form-select-sm" id="presetSelect">
+              <option value="">Select preset</option>
+            </select>
+          </div>
+          <div class="col-12 col-lg-4 d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="savePresetBtn" disabled>Save preset</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="applyPresetBtn" disabled>Load preset</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="deletePresetBtn" disabled>Delete preset</button>
+          </div>
+        </div>
+        <div class="alert alert-info py-2 d-none" id="addRowsHint">Add rows to start.</div>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle resizable-table config-generator-table">
+            <thead class="table-light" id="valueTableHead"></thead>
+            <tbody id="valueTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card shadow-sm">
+      <div class="card-body">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+          <div>
+            <h2 class="h5 mb-1">Generated configurations</h2>
+            <div class="text-muted small" id="generatedCountLabel">0 generated</div>
+          </div>
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="downloadAllBtn" disabled>
+              Download all
+            </button>
+            <div class="d-flex flex-wrap gap-2 align-items-center" id="paginationControls"></div>
+          </div>
+        </div>
+        <div id="generatedList"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="templateSelectModal" tabindex="-1" aria-labelledby="templateSelectModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="templateSelectModalLabel">Select configuration template</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row g-2 mb-3">
+            <div class="col-12 col-md-8">
+              <input type="text" class="form-control" id="templateSearchInput" placeholder="Search templates">
+            </div>
+            <div class="col-12 col-md-4">
+              <select class="form-select" id="templateTypeFilter">
+                <option value="">All types</option>
+                <option value="full">Full</option>
+                <option value="partial">Partial</option>
+              </select>
+            </div>
+          </div>
+          <div class="list-group" id="templateList"></div>
+          <div class="text-muted small mt-2 d-none" id="templateEmpty">No templates found.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="csvImportModal" tabindex="-1" aria-labelledby="csvImportModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="csvImportModalLabel">Import rows from CSV</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="text-muted small mb-2">Upload a CSV file or paste CSV/TSV data. Choose if the first row is a header. Delimiters auto-detected (comma, tab, semicolon, pipe).</div>
+          <div class="mb-3">
+            <label class="form-label" for="csvFileInput">CSV file</label>
+            <input class="form-control" type="file" id="csvFileInput" accept=".csv,text/csv">
+            <div class="form-text">Optional: select a CSV file to load into the paste area.</div>
+          </div>
+          <textarea class="form-control font-monospace" rows="8" id="csvImportInput" placeholder="hostname,mgmt_ip,site&#10;sw1,10.10.10.1,Core&#10;sw2,10.10.10.2,Edge"></textarea>
+          <div class="form-check mt-2">
+            <input class="form-check-input" type="checkbox" id="csvHeaderToggle" checked>
+            <label class="form-check-label" for="csvHeaderToggle">First row is header</label>
+          </div>
+          <div class="text-muted small mt-2">Imported rows are appended to the current table.</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-primary" id="csvImportBtn">Import rows</button>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block code %}
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const configurations = {{ configurations|tojson }};
+      const apiBase = "{{ url_for('main.create_configuration') }}";
+      const csrfToken = document.getElementById("csrfToken")?.value;
+      const placeholderPattern = /\{\{\s*([\w.-]+)\s*\}\}/g;
+      const placeholderToken = (name) => "{" + "{" + name + "}" + "}";
+
+      const elements = {
+        generatorAlert: document.getElementById("generatorAlert"),
+        configInfoIcon: document.getElementById("configInfoIcon"),
+        selectedTemplateName: document.getElementById("selectedTemplateName"),
+        openTemplateModalBtn: document.getElementById("openTemplateModalBtn"),
+        templateSelectModal: document.getElementById("templateSelectModal"),
+        templateSearchInput: document.getElementById("templateSearchInput"),
+        templateTypeFilter: document.getElementById("templateTypeFilter"),
+        templateList: document.getElementById("templateList"),
+        templateEmpty: document.getElementById("templateEmpty"),
+        addRowBtn: document.getElementById("addRowBtn"),
+        importCsvBtn: document.getElementById("importCsvBtn"),
+        exportTemplateBtn: document.getElementById("exportTemplateBtn"),
+        exportValuesBtn: document.getElementById("exportValuesBtn"),
+        generateConfigsBtn: document.getElementById("generateConfigsBtn"),
+        resetGeneratorBtn: document.getElementById("resetGeneratorBtn"),
+        valueTableHead: document.getElementById("valueTableHead"),
+        valueTableBody: document.getElementById("valueTableBody"),
+        addRowsHint: document.getElementById("addRowsHint"),
+        generatedList: document.getElementById("generatedList"),
+        generatedCountLabel: document.getElementById("generatedCountLabel"),
+        paginationControls: document.getElementById("paginationControls"),
+        downloadAllBtn: document.getElementById("downloadAllBtn"),
+        presetNameInput: document.getElementById("presetNameInput"),
+        presetSelect: document.getElementById("presetSelect"),
+        savePresetBtn: document.getElementById("savePresetBtn"),
+        applyPresetBtn: document.getElementById("applyPresetBtn"),
+        deletePresetBtn: document.getElementById("deletePresetBtn"),
+        presetsPanel: document.getElementById("presetsPanel"),
+        togglePresets: document.getElementById("togglePresets"),
+        toggleCopyAll: document.getElementById("toggleCopyAll"),
+        toggleSampleRow: document.getElementById("toggleSampleRow"),
+        csvImportModal: document.getElementById("csvImportModal"),
+        csvFileInput: document.getElementById("csvFileInput"),
+        csvImportInput: document.getElementById("csvImportInput"),
+        csvHeaderToggle: document.getElementById("csvHeaderToggle"),
+        csvImportBtn: document.getElementById("csvImportBtn"),
+      };
+
+      const state = {
+        configIndex: new Map(),
+        currentConfig: null,
+        selectedTemplateId: null,
+        dynamicValues: [],
+        rows: [],
+        globalValues: {},
+        presets: {},
+        generated: [],
+        page: 1,
+        pageSize: 10,
+        showPresets: false,
+        showGlobalRow: false,
+        showSampleRow: true,
+        sampleRowAuto: true,
+      };
+
+      configurations.forEach((config) => state.configIndex.set(config.id, config));
+
+      const buildHeaders = () => ({
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken || "",
+      });
+
+      const showModal = (element) => {
+        if (!element) return;
+        if (window.bootstrap && bootstrap.Modal) {
+          bootstrap.Modal.getOrCreateInstance(element).show();
+        } else {
+          element.classList.add("show");
+          element.style.display = "block";
+        }
+      };
+
+      const hideModal = (element) => {
+        if (!element) return;
+        if (window.bootstrap && bootstrap.Modal) {
+          bootstrap.Modal.getOrCreateInstance(element).hide();
+        } else {
+          element.classList.remove("show");
+          element.style.display = "none";
+        }
+      };
+
+      const showAlert = (message, level = "info") => {
+        if (!elements.generatorAlert) return;
+        elements.generatorAlert.className = `alert alert-${level}`;
+        elements.generatorAlert.textContent = message;
+        elements.generatorAlert.classList.remove("d-none");
+      };
+
+      const clearAlert = () => {
+        if (!elements.generatorAlert) return;
+        elements.generatorAlert.className = "alert alert-info d-none";
+        elements.generatorAlert.textContent = "";
+      };
+
+      const sanitizeFilename = (value) => {
+        if (!value) return "configuration";
+        return value
+          .replace(/[<>:"/\\\\|?*]+/g, "_")
+          .replace(/\s+/g, "_")
+          .replace(/_+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 80);
+      };
+
+      const normalizeFilename = (value, fallback) => {
+        const base = sanitizeFilename(value || fallback || "configuration");
+        if (!base) return "configuration.txt";
+        return base.toLowerCase().endsWith(".txt") ? base : `${base}.txt`;
+      };
+
+      const buildDefaultFilename = (item) => {
+        const version = state.currentConfig?.version || 1;
+        const baseName = sanitizeFilename(state.currentConfig?.name || "configuration");
+        const suffix = sanitizeFilename(item.label || `row-${item.index + 1}`);
+        return `${baseName}-${version}-${suffix}.txt`;
+      };
+
+      const downloadText = (filename, text, mimeType = "text/plain;charset=utf-8") => {
+        const blob = new Blob([text], { type: mimeType });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(link.href);
+      };
+
+      const hasValue = (value) => {
+        if (value === undefined || value === null) return false;
+        return String(value).trim() !== "";
+      };
+
+      const normalizeFieldName = (value) =>
+        value
+          ? value
+              .toString()
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "_")
+              .replace(/^_+|_+$/g, "")
+          : "";
+
+      const truncateLine = (value, limit = 120) => {
+        if (!value) return "";
+        const text = value.toString();
+        if (text.length <= limit) return text;
+        return `${text.slice(0, limit - 3)}...`;
+      };
+
+      const formatBytes = (bytes) => {
+        if (!Number.isFinite(bytes)) return "0 B";
+        if (bytes < 1024) return `${bytes} B`;
+        const kb = bytes / 1024;
+        if (kb < 1024) return `${kb.toFixed(1)} KB`;
+        const mb = kb / 1024;
+        return `${mb.toFixed(1)} MB`;
+      };
+
+      const csvCandidates = [",", "\t", ";", "|"];
+
+      const csvEscape = (value, delimiter = ",") => {
+        const text = value === undefined || value === null ? "" : String(value);
+        const shouldQuote =
+          text.includes('"') ||
+          text.includes("\n") ||
+          text.includes("\r") ||
+          text.includes(delimiter) ||
+          /^\s|\s$/.test(text);
+        if (!shouldQuote) return text;
+        return `"${text.replace(/"/g, '""')}"`;
+      };
+
+      const buildCsv = (rows, delimiter = ",") =>
+        rows.map((row) => row.map((cell) => csvEscape(cell, delimiter)).join(delimiter)).join("\n");
+
+      const countDelimiter = (line, delimiter) => {
+        let count = 0;
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i += 1) {
+          const char = line[i];
+          if (char === '"') {
+            if (inQuotes && line[i + 1] === '"') {
+              i += 1;
+              continue;
+            }
+            inQuotes = !inQuotes;
+            continue;
+          }
+          if (!inQuotes && char === delimiter) {
+            count += 1;
+          }
+        }
+        return count;
+      };
+
+      const pickDelimiter = (text) => {
+        const lines = text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length);
+        const sample = lines.slice(0, 5);
+        let best = ",";
+        let bestScore = -1;
+        csvCandidates.forEach((delimiter) => {
+          const score = sample.reduce(
+            (total, line) => total + countDelimiter(line, delimiter),
+            0
+          );
+          if (score > bestScore) {
+            bestScore = score;
+            best = delimiter;
+          }
+        });
+        return bestScore > 0 ? best : ",";
+      };
+
+      const parseDelimited = (text, delimiter) => {
+        const rows = [];
+        let row = [];
+        let field = "";
+        let inQuotes = false;
+        const cleaned = text.replace(/^\uFEFF/, "");
+        for (let i = 0; i < cleaned.length; i += 1) {
+          const char = cleaned[i];
+          if (char === '"') {
+            if (inQuotes && cleaned[i + 1] === '"') {
+              field += '"';
+              i += 1;
+              continue;
+            }
+            inQuotes = !inQuotes;
+            continue;
+          }
+          if (!inQuotes && char === delimiter) {
+            row.push(field);
+            field = "";
+            continue;
+          }
+          if (!inQuotes && char === "\n") {
+            row.push(field);
+            rows.push(row);
+            row = [];
+            field = "";
+            continue;
+          }
+          if (!inQuotes && char === "\r") {
+            continue;
+          }
+          field += char;
+        }
+        row.push(field);
+        rows.push(row);
+        return rows
+          .map((entry) => entry.map((cell) => cell.trim()))
+          .filter((entry) => entry.some((cell) => hasValue(cell)));
+      };
+
+      const parseCsvText = (text) => {
+        const cleaned = text.trim();
+        const delimiter = pickDelimiter(cleaned);
+        return { delimiter, rows: parseDelimited(cleaned, delimiter) };
+      };
+
+      const titleize = (value) =>
+        value
+          ? value
+              .toString()
+              .replace(/_/g, " ")
+              .replace(/\b\w/g, (char) => char.toUpperCase())
+          : "";
+
+      const buildTemplateSubtitle = (config) => {
+        const parts = [
+          `Type: ${titleize(config.config_type || "full")}`,
+          `Vendor: ${titleize(config.vendor || "cisco")}`,
+        ];
+        if (config.applicability) {
+          parts.push(`Applicability: ${config.applicability}`);
+        }
+        if (config.target_model) {
+          parts.push(`Target model: ${config.target_model}`);
+        }
+        return parts.join(" | ");
+      };
+
+      const renderTemplateList = () => {
+        if (!elements.templateList) return;
+        const search = elements.templateSearchInput?.value?.trim().toLowerCase() || "";
+        const typeFilter = elements.templateTypeFilter?.value || "";
+        elements.templateList.innerHTML = "";
+        const matches = configurations.filter((config) => {
+          const typeValue = (config.config_type || "full").toLowerCase();
+          if (typeFilter && typeValue !== typeFilter) {
+            return false;
+          }
+          if (!search) return true;
+          const haystack = [
+            config.name,
+            config.description,
+            config.applicability,
+            config.target_model,
+            config.vendor,
+            config.config_type,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return haystack.includes(search);
+        });
+        matches.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+        if (!matches.length) {
+          if (elements.templateEmpty) {
+            elements.templateEmpty.classList.remove("d-none");
+          }
+          return;
+        }
+        if (elements.templateEmpty) {
+          elements.templateEmpty.classList.add("d-none");
+        }
+        matches.forEach((config) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "list-group-item list-group-item-action";
+          if (Number(state.selectedTemplateId) === Number(config.id)) {
+            item.classList.add("active");
+          }
+          item.dataset.templateId = config.id;
+          const header = document.createElement("div");
+          header.className = "d-flex align-items-center justify-content-between";
+          const name = document.createElement("div");
+          name.className = "fw-semibold";
+          name.textContent = config.name;
+          const badge = document.createElement("span");
+          badge.className = "badge bg-light text-dark";
+          badge.textContent = titleize(config.config_type || "full");
+          header.appendChild(name);
+          header.appendChild(badge);
+          const subtitle = document.createElement("div");
+          subtitle.className = "small text-muted";
+          subtitle.textContent = buildTemplateSubtitle(config);
+          item.appendChild(header);
+          item.appendChild(subtitle);
+          elements.templateList.appendChild(item);
+        });
+      };
+
+      const selectTemplate = (configId) => {
+        hideModal(elements.templateSelectModal);
+        loadConfigurationById(configId);
+      };
+
+      const presetStorageKey = "yaar.configGeneratorPresets";
+
+      const loadPresets = () => {
+        try {
+          const raw = window.localStorage.getItem(presetStorageKey);
+          state.presets = raw ? JSON.parse(raw) : {};
+        } catch (error) {
+          state.presets = {};
+        }
+        refreshPresetSelect();
+      };
+
+      const savePresets = () => {
+        window.localStorage.setItem(presetStorageKey, JSON.stringify(state.presets));
+      };
+
+      const refreshPresetSelect = () => {
+        if (!elements.presetSelect) return;
+        elements.presetSelect.innerHTML = "";
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Select preset";
+        elements.presetSelect.appendChild(placeholder);
+        Object.keys(state.presets)
+          .sort((a, b) => a.localeCompare(b))
+          .forEach((name) => {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name;
+            elements.presetSelect.appendChild(option);
+          });
+        syncPresetButtons();
+      };
+
+      const syncPresetButtons = () => {
+        const hasConfig = Boolean(state.currentConfig);
+        const hasPreset = elements.presetSelect?.value;
+        if (elements.savePresetBtn) {
+          elements.savePresetBtn.disabled = !hasConfig;
+        }
+        if (elements.applyPresetBtn) {
+          elements.applyPresetBtn.disabled = !hasConfig || !hasPreset;
+        }
+        if (elements.deletePresetBtn) {
+          elements.deletePresetBtn.disabled = !hasPreset;
+        }
+      };
+
+      const getPresetValues = (name) => {
+        if (!name) return null;
+        const preset = state.presets[name];
+        if (!preset || typeof preset !== "object") return null;
+        return preset;
+      };
+
+      const applyPreset = (name) => {
+        const preset = getPresetValues(name);
+        if (!preset) {
+          showAlert("Select a preset to load.");
+          return;
+        }
+        state.globalValues = {};
+        state.dynamicValues.forEach((value) => {
+          if (preset[value.name] !== undefined) {
+            state.globalValues[value.name] = preset[value.name];
+          }
+        });
+        renderTable();
+        syncButtons();
+        showAlert(`Loaded preset: ${name}.`, "success");
+      };
+
+      const savePreset = (name) => {
+        if (!name) {
+          showAlert("Preset name is required.");
+          return;
+        }
+        const values = {};
+        state.dynamicValues.forEach((value) => {
+          const current = state.globalValues[value.name];
+          if (current !== undefined && String(current).trim() !== "") {
+            values[value.name] = current;
+          }
+        });
+        if (!Object.keys(values).length) {
+          showAlert("No global values to save.");
+          return;
+        }
+        state.presets[name] = values;
+        savePresets();
+        refreshPresetSelect();
+        if (elements.presetSelect) {
+          elements.presetSelect.value = name;
+        }
+        syncPresetButtons();
+        showAlert(`Saved preset: ${name}.`, "success");
+      };
+
+      const deletePreset = (name) => {
+        if (!name || !state.presets[name]) {
+          showAlert("Select a preset to delete.");
+          return;
+        }
+        delete state.presets[name];
+        savePresets();
+        refreshPresetSelect();
+        syncPresetButtons();
+        showAlert(`Deleted preset: ${name}.`, "success");
+      };
+
+      const syncButtons = () => {
+        const hasConfig = Boolean(state.currentConfig);
+        const hasValues = state.dynamicValues.length > 0;
+        const hasRows = state.rows.length > 0;
+        elements.addRowBtn.disabled = !hasConfig || !hasValues;
+        elements.generateConfigsBtn.disabled = !hasConfig || !hasValues || !hasRows;
+        if (elements.importCsvBtn) {
+          elements.importCsvBtn.disabled = !hasConfig || !hasValues;
+        }
+        if (elements.exportTemplateBtn) {
+          elements.exportTemplateBtn.disabled = !hasConfig || !hasValues;
+        }
+        if (elements.exportValuesBtn) {
+          elements.exportValuesBtn.disabled = !hasConfig || !hasValues || !hasRows;
+        }
+        if (elements.downloadAllBtn) {
+          elements.downloadAllBtn.disabled = state.generated.length === 0;
+        }
+        syncPresetButtons();
+      };
+
+      const syncToolVisibility = () => {
+        if (elements.presetsPanel) {
+          elements.presetsPanel.classList.toggle("d-none", !state.showPresets);
+        }
+        if (elements.togglePresets) {
+          elements.togglePresets.checked = state.showPresets;
+        }
+        if (elements.toggleCopyAll) {
+          elements.toggleCopyAll.checked = state.showGlobalRow;
+        }
+        if (elements.toggleSampleRow) {
+          elements.toggleSampleRow.checked = state.showSampleRow;
+        }
+      };
+
+      const setRowDropdownDirection = (toggle) => {
+        const dropdown = toggle.closest(".dropdown");
+        if (!dropdown) return;
+        const rect = toggle.getBoundingClientRect();
+        const container = toggle.closest(".table-responsive");
+        const containerRect = container ? container.getBoundingClientRect() : null;
+        const spaceBelow = containerRect
+          ? containerRect.bottom - rect.bottom
+          : window.innerHeight - rect.bottom;
+        const spaceAbove = containerRect ? rect.top - containerRect.top : rect.top;
+        const shouldDropUp = spaceBelow < 160 && spaceAbove > spaceBelow;
+        dropdown.classList.toggle("dropup", shouldDropUp);
+      };
+
+      const updateMetaFields = () => {
+        if (elements.selectedTemplateName) {
+          const name = state.currentConfig?.name || "Untitled template";
+          elements.selectedTemplateName.textContent = state.currentConfig
+            ? name
+            : "No template selected";
+          elements.selectedTemplateName.title = state.currentConfig ? name : "";
+        }
+        if (!elements.configInfoIcon) return;
+        if (!state.currentConfig) {
+          elements.configInfoIcon.title = "Select a configuration to see details.";
+          elements.configInfoIcon.classList.add("text-muted");
+          return;
+        }
+        const details = [
+          `Type: ${titleize(state.currentConfig.config_type || "full")}`,
+          `Vendor: ${titleize(state.currentConfig.vendor || "cisco")}`,
+        ];
+        if (state.currentConfig.applicability) {
+          details.push(`Applicability: ${state.currentConfig.applicability}`);
+        }
+        if (state.currentConfig.target_model) {
+          details.push(`Target model: ${state.currentConfig.target_model}`);
+        }
+        if (state.currentConfig.description) {
+          details.push(`Description: ${truncateLine(state.currentConfig.description, 120)}`);
+        }
+        elements.configInfoIcon.title = details.join(" | ");
+        elements.configInfoIcon.classList.remove("text-muted");
+      };
+
+      const createRowId = () => `row_${Math.random().toString(36).slice(2)}${Date.now()}`;
+
+      const createRow = (values = {}) => ({
+        id: createRowId(),
+        values: { ...values },
+      });
+
+      const getCellState = (row, fieldName) => {
+        const rowValue = row.values[fieldName];
+        if (hasValue(rowValue)) {
+          return { status: "filled" };
+        }
+        const globalValue = state.globalValues[fieldName];
+        if (hasValue(globalValue)) {
+          return { status: "filled" };
+        }
+        return { status: "missing" };
+      };
+
+      const applyCellState = (input, cellState) => {
+        if (!input || !cellState) return;
+        input.classList.toggle("config-cell-missing", cellState.status === "missing");
+        input.classList.remove("config-cell-fallback");
+        if (cellState.status === "missing") {
+          input.title = "Missing value";
+        } else {
+          input.title = "";
+        }
+      };
+
+      const getRowMissingFields = (row) =>
+        state.dynamicValues
+          .filter((value) => getCellState(row, value.name).status === "missing")
+          .map((value) => value.name);
+
+      const computeRowStatus = (row) => {
+        const missingFields = getRowMissingFields(row);
+        return { missing: missingFields.length, missingFields };
+      };
+
+      const updateSampleRowVisibility = () => {
+        if (!state.sampleRowAuto) return;
+        const hasCompleteRow = state.rows.some(
+          (row) => computeRowStatus(row).missing === 0
+        );
+        const shouldShow = !hasCompleteRow;
+        if (state.showSampleRow === shouldShow) return;
+        state.showSampleRow = shouldShow;
+        renderTable();
+      };
+
+      const renderRowStatus = (container, status) => {
+        if (!container) return;
+        container.innerHTML = "";
+        if (status.missing) {
+          const icon = document.createElement("i");
+          icon.className = "bi bi-exclamation-circle-fill text-danger";
+          const names = status.missingFields.slice(0, 5).join(", ");
+          const extra = status.missingFields.length - Math.min(status.missingFields.length, 5);
+          icon.title = `Missing values: ${names}${extra > 0 ? ` (+${extra} more)` : ""}`;
+          container.appendChild(icon);
+          return;
+        }
+        const icon = document.createElement("i");
+        icon.className = "bi bi-check-circle-fill text-success";
+        icon.title = "Complete";
+        container.appendChild(icon);
+      };
+
+      const updateRowIndicators = (rowId, options = {}) => {
+        const row = state.rows.find((entry) => entry.id === rowId);
+        if (!row) return;
+        const tr = elements.valueTableBody.querySelector(`tr[data-row-id="${rowId}"]`);
+        if (!tr) return;
+        state.dynamicValues.forEach((value) => {
+          const input = tr.querySelector(
+            `input[data-row-id="${rowId}"][data-field-name="${value.name}"]`
+          );
+          if (!input) return;
+          applyCellState(input, getCellState(row, value.name));
+        });
+        const statusWrap = tr.querySelector(`[data-row-status="${rowId}"]`);
+        const status = computeRowStatus(row);
+        renderRowStatus(statusWrap, status);
+        tr.classList.toggle("config-row-missing", status.missing > 0);
+        if (!options.skipAuto) {
+          updateSampleRowVisibility();
+        }
+      };
+
+      const updateAllRowIndicators = () => {
+        state.rows.forEach((row) => updateRowIndicators(row.id, { skipAuto: true }));
+        updateSampleRowVisibility();
+      };
+
+      const renderTable = () => {
+        elements.valueTableHead.innerHTML = "";
+        elements.valueTableBody.innerHTML = "";
+        syncToolVisibility();
+        if (!state.currentConfig) {
+          const row = document.createElement("tr");
+          const cell = document.createElement("td");
+          cell.colSpan = 1;
+          cell.className = "text-muted small";
+          cell.textContent = "Select a configuration to load dynamic values.";
+          row.appendChild(cell);
+          elements.valueTableBody.appendChild(row);
+          elements.addRowsHint.classList.add("d-none");
+          return;
+        }
+        if (!state.dynamicValues.length) {
+          const row = document.createElement("tr");
+          const cell = document.createElement("td");
+          cell.colSpan = 1;
+          cell.className = "text-muted small";
+          cell.textContent = "No dynamic values defined for this configuration.";
+          row.appendChild(cell);
+          elements.valueTableBody.appendChild(row);
+          elements.addRowsHint.classList.add("d-none");
+          return;
+        }
+
+        if (state.sampleRowAuto) {
+          const hasCompleteRow = state.rows.some(
+            (row) => computeRowStatus(row).missing === 0
+          );
+          state.showSampleRow = !hasCompleteRow;
+        }
+        syncToolVisibility();
+
+        const headRow = document.createElement("tr");
+        const indexHeader = document.createElement("th");
+        indexHeader.scope = "col";
+        indexHeader.className = "config-index-col";
+        indexHeader.textContent = "#";
+        headRow.appendChild(indexHeader);
+        state.dynamicValues.forEach((value) => {
+          const th = document.createElement("th");
+          th.scope = "col";
+          th.textContent = value.name;
+          if (value.description) {
+            th.title = value.description;
+          }
+          headRow.appendChild(th);
+        });
+        const actionsHeader = document.createElement("th");
+        actionsHeader.scope = "col";
+        actionsHeader.className = "text-end";
+        actionsHeader.textContent = "Actions";
+        headRow.appendChild(actionsHeader);
+        elements.valueTableHead.appendChild(headRow);
+
+        if (state.showGlobalRow) {
+          const globalRow = document.createElement("tr");
+          globalRow.className = "config-global-row";
+          const globalIndex = document.createElement("td");
+          globalIndex.className = "text-muted config-index-col";
+          globalIndex.textContent = "All";
+          globalIndex.title = "Copy to all";
+          globalRow.appendChild(globalIndex);
+          state.dynamicValues.forEach((value) => {
+            const cell = document.createElement("td");
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "form-control form-control-sm";
+            input.placeholder = value.sample_value || "";
+            input.value = state.globalValues[value.name] || "";
+            input.dataset.globalField = value.name;
+            cell.appendChild(input);
+            globalRow.appendChild(cell);
+          });
+          const globalActions = document.createElement("td");
+          globalActions.className = "text-end";
+          const applyBtn = document.createElement("button");
+          applyBtn.type = "button";
+          applyBtn.className = "btn btn-sm btn-outline-secondary";
+          applyBtn.dataset.globalApply = "true";
+          applyBtn.textContent = "Apply";
+          applyBtn.disabled = state.rows.length === 0;
+          globalActions.appendChild(applyBtn);
+          globalRow.appendChild(globalActions);
+          elements.valueTableBody.appendChild(globalRow);
+        }
+
+        if (state.showSampleRow) {
+          const sampleRow = document.createElement("tr");
+          sampleRow.className = "config-sample-row";
+          const sampleIndex = document.createElement("td");
+          sampleIndex.className = "text-muted config-index-col";
+          sampleIndex.textContent = "Sample";
+          sampleRow.appendChild(sampleIndex);
+          state.dynamicValues.forEach((value) => {
+            const cell = document.createElement("td");
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "form-control form-control-sm text-muted";
+            input.value = value.sample_value || "";
+            input.readOnly = true;
+            cell.appendChild(input);
+            sampleRow.appendChild(cell);
+          });
+          const sampleActions = document.createElement("td");
+          sampleActions.className = "text-end text-muted small";
+          sampleActions.textContent = "Sample";
+          sampleRow.appendChild(sampleActions);
+          elements.valueTableBody.appendChild(sampleRow);
+        }
+
+        state.rows.forEach((row, index) => {
+          const tr = document.createElement("tr");
+          tr.dataset.rowId = row.id;
+          const indexCell = document.createElement("td");
+          indexCell.className = "config-index-col";
+          indexCell.textContent = String(index + 1);
+          tr.appendChild(indexCell);
+          state.dynamicValues.forEach((value) => {
+            const cell = document.createElement("td");
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "form-control form-control-sm";
+            input.value = row.values[value.name] || "";
+            input.dataset.rowId = row.id;
+            input.dataset.fieldName = value.name;
+            cell.appendChild(input);
+            tr.appendChild(cell);
+          });
+          const actionsCell = document.createElement("td");
+          actionsCell.className = "text-end";
+          const rowControls = document.createElement("div");
+          rowControls.className = "config-row-controls";
+          const actionWrap = document.createElement("div");
+          actionWrap.className = "dropdown";
+          const actionToggle = document.createElement("button");
+          actionToggle.type = "button";
+          actionToggle.className = "btn btn-sm btn-outline-secondary dropdown-toggle";
+          actionToggle.dataset.bsToggle = "dropdown";
+          actionToggle.dataset.bsBoundary = "window";
+          actionToggle.dataset.rowActionsToggle = row.id;
+          actionToggle.textContent = "Actions";
+          const actionMenu = document.createElement("div");
+          actionMenu.className = "dropdown-menu dropdown-menu-end";
+          const duplicateBtn = document.createElement("button");
+          duplicateBtn.type = "button";
+          duplicateBtn.className = "dropdown-item";
+          duplicateBtn.dataset.rowDuplicate = row.id;
+          duplicateBtn.textContent = "Duplicate";
+          const clearBtn = document.createElement("button");
+          clearBtn.type = "button";
+          clearBtn.className = "dropdown-item";
+          clearBtn.dataset.rowClear = row.id;
+          clearBtn.textContent = "Clear";
+          const removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "dropdown-item text-danger";
+          removeBtn.dataset.rowRemove = row.id;
+          removeBtn.textContent = "Remove";
+          actionMenu.appendChild(duplicateBtn);
+          actionMenu.appendChild(clearBtn);
+          actionMenu.appendChild(removeBtn);
+          actionWrap.appendChild(actionToggle);
+          actionWrap.appendChild(actionMenu);
+          const statusWrap = document.createElement("div");
+          statusWrap.className = "config-row-status";
+          statusWrap.dataset.rowStatus = row.id;
+          rowControls.appendChild(actionWrap);
+          rowControls.appendChild(statusWrap);
+          actionsCell.appendChild(rowControls);
+          tr.appendChild(actionsCell);
+          elements.valueTableBody.appendChild(tr);
+        });
+
+        elements.addRowsHint.classList.toggle("d-none", state.rows.length > 0);
+        updateAllRowIndicators();
+      };
+
+      const addRow = () => {
+        if (!state.currentConfig) return;
+        state.rows.push(createRow({ ...state.globalValues }));
+        renderTable();
+        syncButtons();
+      };
+
+      const applyGlobalValues = () => {
+        if (!state.rows.length) {
+          showAlert("Add rows to apply values.");
+          return;
+        }
+        state.rows.forEach((row) => {
+          state.dynamicValues.forEach((value) => {
+            const key = value.name;
+            if (!(key in state.globalValues)) {
+              return;
+            }
+            row.values[key] = state.globalValues[key];
+          });
+        });
+        renderTable();
+        syncButtons();
+      };
+
+      const resolveValue = (row, fieldName) => {
+        const rowValue = row.values[fieldName];
+        if (hasValue(rowValue)) {
+          return rowValue;
+        }
+        const globalValue = state.globalValues[fieldName];
+        if (hasValue(globalValue)) {
+          return globalValue;
+        }
+        return undefined;
+      };
+
+      const collectRowValues = (row) => {
+        const values = {};
+        state.dynamicValues.forEach((value) => {
+          const resolved = resolveValue(row, value.name);
+          if (resolved !== undefined) {
+            values[value.name] = resolved;
+          }
+        });
+        return values;
+      };
+
+      const buildGeneratedText = (rowValues) => {
+        placeholderPattern.lastIndex = 0;
+        return (state.currentConfig?.commands || "").replace(placeholderPattern, (_, name) => {
+          return rowValues[name] ?? placeholderToken(name);
+        });
+      };
+
+      const appendGeneratedText = (container, text, rowValues) => {
+        if (!text) {
+          container.textContent = " ";
+          return;
+        }
+        placeholderPattern.lastIndex = 0;
+        let lastIndex = 0;
+        let match;
+        while ((match = placeholderPattern.exec(text)) !== null) {
+          if (match.index > lastIndex) {
+            container.appendChild(
+              document.createTextNode(text.slice(lastIndex, match.index))
+            );
+          }
+          const pill = document.createElement("span");
+          pill.className = "dynamic-pill dynamic-pill--sample";
+          const value = rowValues[match[1]] ?? placeholderToken(match[1]);
+          pill.textContent = value;
+          container.appendChild(pill);
+          lastIndex = placeholderPattern.lastIndex;
+        }
+        if (lastIndex < text.length) {
+          container.appendChild(
+            document.createTextNode(text.slice(lastIndex))
+          );
+        }
+      };
+
+      const buildRowLabel = (rowValues, index) => {
+        const candidates = ["hostname", "device", "device_name", "name"];
+        for (const key of candidates) {
+          if (hasValue(rowValues[key])) {
+            return rowValues[key];
+          }
+        }
+        return `Config ${index + 1}`;
+      };
+
+      const exportCsvTemplate = () => {
+        if (!state.currentConfig || !state.dynamicValues.length) {
+          showAlert("Select a configuration to export a template.");
+          return;
+        }
+        const header = state.dynamicValues.map((value) => value.name);
+        const csv = buildCsv([header]);
+        const baseName = sanitizeFilename(state.currentConfig.name || "configuration");
+        downloadText(`${baseName}-template.csv`, csv, "text/csv;charset=utf-8");
+      };
+
+      const exportValuesCsv = () => {
+        if (!state.currentConfig || !state.dynamicValues.length) {
+          showAlert("Select a configuration to export values.");
+          return;
+        }
+        if (!state.rows.length) {
+          showAlert("Add rows to export values.");
+          return;
+        }
+        const header = state.dynamicValues.map((value) => value.name);
+        const dataRows = state.rows.map((row) =>
+          header.map((field) => {
+            const resolved = resolveValue(row, field);
+            return resolved === undefined ? "" : resolved;
+          })
+        );
+        const csv = buildCsv([header, ...dataRows]);
+        const baseName = sanitizeFilename(state.currentConfig.name || "configuration");
+        downloadText(`${baseName}-values.csv`, csv, "text/csv;charset=utf-8");
+      };
+
+      const downloadAllConfigurations = () => {
+        if (!state.currentConfig || !state.generated.length) {
+          showAlert("Generate configurations before downloading.", "warning");
+          return;
+        }
+        showAlert(
+          `Downloading ${state.generated.length} files. Allow multiple downloads if prompted.`,
+          "info"
+        );
+        state.generated.forEach((item, index) => {
+          const filename = normalizeFilename(item.filename, buildDefaultFilename(item));
+          window.setTimeout(() => downloadText(filename, item.output), index * 150);
+        });
+      };
+
+      const importCsvRows = () => {
+        clearAlert();
+        if (!state.currentConfig || !state.dynamicValues.length) {
+          showAlert("Select a configuration before importing CSV.", "warning");
+          return;
+        }
+        const raw = elements.csvImportInput?.value || "";
+        if (!raw.trim()) {
+          showAlert("Paste CSV data to import.", "warning");
+          return;
+        }
+        const { rows } = parseCsvText(raw);
+        if (!rows.length) {
+          showAlert("No rows found to import.", "warning");
+          return;
+        }
+        const hasHeader = Boolean(elements.csvHeaderToggle?.checked);
+        let dataRows = rows;
+        let mapping = [];
+        let notice = "";
+        if (hasHeader) {
+          const headerRow = rows[0];
+          const nameMap = new Map();
+          state.dynamicValues.forEach((value) => {
+            nameMap.set(normalizeFieldName(value.name), value.name);
+          });
+          mapping = headerRow.map((header) => nameMap.get(normalizeFieldName(header)) || null);
+          const matched = mapping.filter(Boolean).length;
+          if (!matched) {
+            mapping = state.dynamicValues.map((value) => value.name);
+            notice = "Header row did not match dynamic values. Imported by column order.";
+          }
+          dataRows = rows.slice(1);
+        } else {
+          mapping = state.dynamicValues.map((value) => value.name);
+        }
+        const imported = dataRows
+          .map((row) => {
+            const values = {};
+            row.forEach((cell, index) => {
+              const fieldName = mapping[index] || state.dynamicValues[index]?.name;
+              if (!fieldName) return;
+              if (hasValue(cell)) {
+                values[fieldName] = cell;
+              }
+            });
+            if (!Object.keys(values).length) {
+              return null;
+            }
+            return createRow(values);
+          })
+          .filter(Boolean);
+        if (!imported.length) {
+          showAlert("No usable values found in the CSV.", "warning");
+          return;
+        }
+        state.rows = state.rows.concat(imported);
+        renderTable();
+        syncButtons();
+        if (elements.csvImportInput) {
+          elements.csvImportInput.value = "";
+        }
+        if (elements.csvFileInput) {
+          elements.csvFileInput.value = "";
+        }
+        hideModal(elements.csvImportModal);
+        const message = notice
+          ? `${notice} Imported ${imported.length} rows.`
+          : `Imported ${imported.length} rows.`;
+        showAlert(message, notice ? "warning" : "success");
+      };
+
+      const generateConfigurations = () => {
+        clearAlert();
+        if (!state.currentConfig) {
+          showAlert("Select a configuration template to generate.");
+          return;
+        }
+        if (!state.rows.length) {
+          showAlert("Add rows to start generating configurations.");
+          return;
+        }
+        const generated = [];
+        const skipped = [];
+        state.rows.forEach((row, index) => {
+          const status = computeRowStatus(row);
+          if (status.missing) {
+            skipped.push({ index, missingFields: status.missingFields });
+            return;
+          }
+          const values = collectRowValues(row);
+          const output = buildGeneratedText(values);
+          generated.push({
+            id: row.id,
+            index,
+            label: buildRowLabel(values, index),
+            values,
+            output,
+            sizeBytes: new Blob([output]).size,
+            filename: "",
+          });
+        });
+        generated.forEach((item) => {
+          item.filename = buildDefaultFilename(item);
+        });
+        state.generated = generated;
+        if (skipped.length) {
+          const preview = skipped.slice(0, 3).map((entry) => {
+            const fields = entry.missingFields.slice(0, 3).join(", ");
+            const extra = entry.missingFields.length - Math.min(entry.missingFields.length, 3);
+            return `Row ${entry.index + 1} (${fields}${extra > 0 ? ` +${extra}` : ""})`;
+          });
+          const extraRows = skipped.length - Math.min(skipped.length, 3);
+          showAlert(
+            `Skipped ${skipped.length} row(s) missing values: ${preview.join("; ")}${
+              extraRows > 0 ? ` (+${extraRows} more)` : ""
+            }.`,
+            "warning"
+          );
+        }
+        state.page = 1;
+        renderGenerated();
+        syncButtons();
+      };
+
+      const renderPagination = (total) => {
+        elements.paginationControls.innerHTML = "";
+        if (total <= state.pageSize) return;
+        const totalPages = Math.ceil(total / state.pageSize);
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "btn btn-sm btn-outline-secondary";
+        prevBtn.textContent = "Prev";
+        prevBtn.disabled = state.page <= 1;
+        prevBtn.addEventListener("click", () => {
+          state.page = Math.max(1, state.page - 1);
+          renderGenerated();
+        });
+        elements.paginationControls.appendChild(prevBtn);
+
+        const pageLabel = document.createElement("span");
+        pageLabel.className = "small text-muted";
+        pageLabel.textContent = `Page ${state.page} of ${totalPages}`;
+        elements.paginationControls.appendChild(pageLabel);
+
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "btn btn-sm btn-outline-secondary";
+        nextBtn.textContent = "Next";
+        nextBtn.disabled = state.page >= totalPages;
+        nextBtn.addEventListener("click", () => {
+          state.page = Math.min(totalPages, state.page + 1);
+          renderGenerated();
+        });
+        elements.paginationControls.appendChild(nextBtn);
+      };
+
+      const renderGenerated = () => {
+        elements.generatedList.innerHTML = "";
+        const total = state.generated.length;
+        elements.generatedCountLabel.textContent = `${total} generated`;
+        if (!total) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = "No configurations generated yet.";
+          elements.generatedList.appendChild(empty);
+          elements.paginationControls.innerHTML = "";
+          if (elements.downloadAllBtn) {
+            elements.downloadAllBtn.disabled = true;
+          }
+          return;
+        }
+        const start = (state.page - 1) * state.pageSize;
+        const pageItems = state.generated.slice(start, start + state.pageSize);
+        pageItems.forEach((item) => {
+          const wrapper = document.createElement("details");
+          wrapper.className = "config-preview-card";
+
+          const summary = document.createElement("summary");
+          summary.className = "config-preview-summary";
+
+          const summaryMain = document.createElement("div");
+          summaryMain.className = "config-preview-main";
+          const title = document.createElement("span");
+          title.className = "fw-semibold";
+          title.textContent = item.label;
+          const size = document.createElement("span");
+          size.className = "text-muted small";
+          size.textContent = formatBytes(item.sizeBytes);
+          const filenameDisplay = document.createElement("span");
+          filenameDisplay.className = "text-muted small";
+          filenameDisplay.dataset.filenameDisplay = item.id;
+          filenameDisplay.textContent = normalizeFilename(
+            item.filename,
+            buildDefaultFilename(item)
+          );
+          const separator = () => {
+            const span = document.createElement("span");
+            span.className = "text-muted small";
+            span.textContent = "-";
+            return span;
+          };
+          summaryMain.appendChild(title);
+          summaryMain.appendChild(separator());
+          summaryMain.appendChild(size);
+          summaryMain.appendChild(separator());
+          summaryMain.appendChild(filenameDisplay);
+
+          const summaryActions = document.createElement("div");
+          summaryActions.className = "config-preview-actions";
+          const renameWrap = document.createElement("div");
+          renameWrap.className = "config-rename";
+          const renameBtn = document.createElement("button");
+          renameBtn.type = "button";
+          renameBtn.className = "btn btn-sm btn-outline-secondary";
+          renameBtn.dataset.renameToggle = item.id;
+          renameBtn.textContent = "Rename";
+          const filenameInput = document.createElement("input");
+          filenameInput.type = "text";
+          filenameInput.className = "form-control form-control-sm config-filename-input d-none";
+          filenameInput.value = item.filename || "";
+          filenameInput.placeholder = "filename.txt";
+          filenameInput.dataset.filenameId = item.id;
+          filenameInput.title = "Optional filename override";
+            ["click", "mousedown"].forEach((eventName) => {
+              filenameInput.addEventListener(eventName, (event) => {
+                event.stopPropagation();
+                if (event.type === "click") {
+                  event.preventDefault();
+                }
+              });
+            });
+          renameWrap.appendChild(renameBtn);
+          renameWrap.appendChild(filenameInput);
+          summaryActions.appendChild(renameWrap);
+          const downloadBtn = document.createElement("button");
+          downloadBtn.type = "button";
+          downloadBtn.className = "btn btn-sm btn-outline-secondary";
+          downloadBtn.dataset.downloadId = item.id;
+          downloadBtn.title = "Download";
+          const downloadIcon = document.createElement("i");
+          downloadIcon.className = "bi bi-download";
+          downloadBtn.appendChild(downloadIcon);
+          summaryActions.appendChild(downloadBtn);
+
+          summary.appendChild(summaryMain);
+          summary.appendChild(summaryActions);
+          wrapper.appendChild(summary);
+
+          const body = document.createElement("div");
+          body.className = "config-preview-body";
+          const linesWrap = document.createElement("div");
+          linesWrap.className = "script-lines";
+          const lines = item.output.split(/\r?\n/);
+          lines.forEach((lineText, lineIndex) => {
+            const line = document.createElement("div");
+            line.className = "script-line";
+            const number = document.createElement("div");
+            number.className = "script-line-number";
+            number.textContent = String(lineIndex + 1);
+            const text = document.createElement("div");
+            text.className = "script-line-text";
+            appendGeneratedText(text, lineText, item.values);
+            line.appendChild(number);
+            line.appendChild(text);
+            linesWrap.appendChild(line);
+          });
+          body.appendChild(linesWrap);
+          wrapper.appendChild(body);
+
+          elements.generatedList.appendChild(wrapper);
+        });
+        renderPagination(total);
+        if (elements.downloadAllBtn) {
+          elements.downloadAllBtn.disabled = total === 0;
+        }
+      };
+
+      const clearSelection = () => {
+        state.currentConfig = null;
+        state.selectedTemplateId = null;
+        state.dynamicValues = [];
+        state.rows = [];
+        state.globalValues = {};
+        state.generated = [];
+        state.page = 1;
+        state.sampleRowAuto = true;
+        state.showSampleRow = true;
+        updateMetaFields();
+        renderTable();
+        renderGenerated();
+        syncButtons();
+        renderTemplateList();
+      };
+
+      const resetGenerator = () => {
+        clearSelection();
+        clearAlert();
+      };
+
+      const loadConfigurationById = async (configId) => {
+        const selectedId = Number(configId);
+        if (!selectedId || Number.isNaN(selectedId)) {
+          clearSelection();
+          return;
+        }
+        clearAlert();
+        try {
+          const response = await fetch(`${apiBase}/${selectedId}`, {
+            headers: buildHeaders(),
+          });
+          if (!response.ok) {
+            throw new Error("Unable to load configuration.");
+          }
+          const payload = await response.json();
+          const configuration = payload.configuration || {};
+          const resolvedCommands =
+            typeof configuration.resolved_commands === "string"
+              ? configuration.resolved_commands
+              : (configuration.commands || "");
+          const resolvedDynamicValues = Array.isArray(configuration.resolved_dynamic_values)
+            ? configuration.resolved_dynamic_values
+            : (
+              Array.isArray(configuration.dynamic_values)
+                ? configuration.dynamic_values
+                : []
+            );
+          state.currentConfig = {
+            ...configuration,
+            commands: resolvedCommands,
+          };
+          state.selectedTemplateId = configuration.id;
+          state.dynamicValues = resolvedDynamicValues;
+          state.rows = [];
+          state.globalValues = {};
+          state.generated = [];
+          state.page = 1;
+          state.sampleRowAuto = true;
+          state.showSampleRow = true;
+          updateMetaFields();
+          renderTable();
+          renderGenerated();
+          syncButtons();
+          renderTemplateList();
+          const linkedWarnings = Array.isArray(configuration.linked_section_warnings)
+            ? configuration.linked_section_warnings
+                .filter((item) => typeof item === "string")
+                .map((item) => item.trim())
+                .filter(Boolean)
+            : [];
+          if (linkedWarnings.length) {
+            const preview = linkedWarnings.slice(0, 3).join("; ");
+            const extra = linkedWarnings.length - Math.min(linkedWarnings.length, 3);
+            showAlert(
+              `Loaded with linked section warnings: ${preview}${extra > 0 ? ` (+${extra} more)` : ""}.`,
+              "warning"
+            );
+          }
+        } catch (error) {
+          showAlert(error.message || "Failed to load configuration.", "danger");
+          clearSelection();
+        }
+      };
+
+      if (elements.addRowBtn) {
+        elements.addRowBtn.addEventListener("click", addRow);
+      }
+
+      if (elements.openTemplateModalBtn) {
+        elements.openTemplateModalBtn.addEventListener("click", () => {
+          renderTemplateList();
+          showModal(elements.templateSelectModal);
+          if (elements.templateSearchInput) {
+            elements.templateSearchInput.focus();
+          }
+        });
+      }
+
+      if (elements.templateSearchInput) {
+        elements.templateSearchInput.addEventListener("input", renderTemplateList);
+      }
+
+      if (elements.templateTypeFilter) {
+        elements.templateTypeFilter.addEventListener("change", renderTemplateList);
+      }
+
+      if (elements.templateList) {
+        elements.templateList.addEventListener("click", (event) => {
+          const button = event.target.closest("[data-template-id]");
+          if (!button) return;
+          selectTemplate(button.dataset.templateId);
+        });
+      }
+
+      if (elements.togglePresets) {
+        elements.togglePresets.addEventListener("change", (event) => {
+          state.showPresets = event.target.checked;
+          syncToolVisibility();
+        });
+      }
+
+      if (elements.toggleCopyAll) {
+        elements.toggleCopyAll.addEventListener("change", (event) => {
+          state.showGlobalRow = event.target.checked;
+          renderTable();
+          syncButtons();
+        });
+      }
+
+      if (elements.toggleSampleRow) {
+        elements.toggleSampleRow.addEventListener("change", (event) => {
+          state.showSampleRow = event.target.checked;
+          state.sampleRowAuto = false;
+          renderTable();
+          syncButtons();
+        });
+      }
+
+      if (elements.importCsvBtn) {
+        elements.importCsvBtn.addEventListener("click", () => showModal(elements.csvImportModal));
+      }
+
+      if (elements.exportTemplateBtn) {
+        elements.exportTemplateBtn.addEventListener("click", exportCsvTemplate);
+      }
+
+      if (elements.exportValuesBtn) {
+        elements.exportValuesBtn.addEventListener("click", exportValuesCsv);
+      }
+
+      if (elements.csvFileInput) {
+        elements.csvFileInput.addEventListener("change", (event) => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (elements.csvImportInput) {
+              elements.csvImportInput.value = reader.result?.toString() || "";
+            }
+          };
+          reader.onerror = () => {
+            showAlert("Unable to read the CSV file.", "danger");
+          };
+          reader.readAsText(file);
+        });
+      }
+
+      if (elements.csvImportBtn) {
+        elements.csvImportBtn.addEventListener("click", importCsvRows);
+      }
+
+      if (elements.valueTableBody) {
+        elements.valueTableBody.addEventListener("mousedown", (event) => {
+          const toggle = event.target.closest("[data-row-actions-toggle]");
+          if (!toggle) return;
+          setRowDropdownDirection(toggle);
+        });
+
+        elements.valueTableBody.addEventListener("input", (event) => {
+          const input = event.target;
+          const globalField = input.dataset.globalField;
+          if (globalField) {
+            state.globalValues[globalField] = input.value;
+            updateAllRowIndicators();
+            return;
+          }
+          const rowId = input.dataset.rowId;
+          const fieldName = input.dataset.fieldName;
+          if (!rowId || !fieldName) return;
+          const row = state.rows.find((entry) => entry.id === rowId);
+          if (!row) return;
+          row.values[fieldName] = input.value;
+          updateRowIndicators(rowId);
+        });
+
+        elements.valueTableBody.addEventListener("click", (event) => {
+          const applyBtn = event.target.closest("[data-global-apply]");
+          if (applyBtn) {
+            applyGlobalValues();
+            return;
+          }
+          const duplicateBtn = event.target.closest("[data-row-duplicate]");
+          if (duplicateBtn) {
+            const rowId = duplicateBtn.dataset.rowDuplicate;
+            const row = state.rows.find((entry) => entry.id === rowId);
+            if (!row) return;
+            state.rows.push(createRow({ ...row.values }));
+            renderTable();
+            syncButtons();
+            return;
+          }
+          const clearBtn = event.target.closest("[data-row-clear]");
+          if (clearBtn) {
+            const rowId = clearBtn.dataset.rowClear;
+            const row = state.rows.find((entry) => entry.id === rowId);
+            if (!row) return;
+            row.values = {};
+            renderTable();
+            syncButtons();
+            return;
+          }
+          const removeBtn = event.target.closest("[data-row-remove]");
+          if (!removeBtn) return;
+          const rowId = removeBtn.dataset.rowRemove;
+          state.rows = state.rows.filter((row) => row.id !== rowId);
+          renderTable();
+          syncButtons();
+        });
+      }
+
+      if (elements.generateConfigsBtn) {
+        elements.generateConfigsBtn.addEventListener("click", generateConfigurations);
+      }
+
+      if (elements.downloadAllBtn) {
+        elements.downloadAllBtn.addEventListener("click", downloadAllConfigurations);
+      }
+
+      if (elements.generatedList) {
+        const closeRenameInput = (input) => {
+          if (!input) return;
+          const wrap = input.closest(".config-rename");
+          const toggle = wrap?.querySelector("[data-rename-toggle]");
+          input.classList.add("d-none");
+          if (toggle) {
+            toggle.classList.remove("d-none");
+          }
+        };
+
+        elements.generatedList.addEventListener("click", (event) => {
+          const renameToggle = event.target.closest("[data-rename-toggle]");
+          if (renameToggle) {
+            event.preventDefault();
+            event.stopPropagation();
+            const wrap = renameToggle.closest(".config-rename");
+            const input = wrap?.querySelector("[data-filename-id]");
+            if (!input) return;
+            renameToggle.classList.add("d-none");
+            input.classList.remove("d-none");
+            input.focus();
+            input.select();
+            return;
+          }
+          const button = event.target.closest("[data-download-id]");
+          if (!button) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const id = button.dataset.downloadId;
+          const item = state.generated.find((entry) => entry.id === id);
+          if (!item || !state.currentConfig) return;
+          const filename = normalizeFilename(item.filename, buildDefaultFilename(item));
+          downloadText(filename, item.output);
+        });
+        elements.generatedList.addEventListener("keydown", (event) => {
+          const input = event.target.closest("[data-filename-id]");
+          if (!input) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            closeRenameInput(input);
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            closeRenameInput(input);
+          }
+        });
+        elements.generatedList.addEventListener(
+          "blur",
+          (event) => {
+            const input = event.target.closest("[data-filename-id]");
+            if (!input) return;
+            closeRenameInput(input);
+          },
+          true
+        );
+        elements.generatedList.addEventListener("input", (event) => {
+          const input = event.target;
+          const id = input.dataset?.filenameId;
+          if (!id) return;
+          const item = state.generated.find((entry) => entry.id === id);
+          if (!item) return;
+          item.filename = input.value;
+          const display = elements.generatedList.querySelector(
+            `[data-filename-display="${id}"]`
+          );
+          if (display) {
+            display.textContent = normalizeFilename(
+              item.filename,
+              buildDefaultFilename(item)
+            );
+          }
+        });
+      }
+
+      if (elements.resetGeneratorBtn) {
+        elements.resetGeneratorBtn.addEventListener("click", resetGenerator);
+      }
+
+      if (elements.presetSelect) {
+        elements.presetSelect.addEventListener("change", syncPresetButtons);
+      }
+
+      if (elements.savePresetBtn) {
+        elements.savePresetBtn.addEventListener("click", () => {
+          const name = elements.presetNameInput?.value?.trim() || "";
+          savePreset(name);
+        });
+      }
+
+      if (elements.applyPresetBtn) {
+        elements.applyPresetBtn.addEventListener("click", () => {
+          const name = elements.presetSelect?.value || "";
+          applyPreset(name);
+        });
+      }
+
+      if (elements.deletePresetBtn) {
+        elements.deletePresetBtn.addEventListener("click", () => {
+          const name = elements.presetSelect?.value || "";
+          deletePreset(name);
+          if (elements.presetSelect) {
+            elements.presetSelect.value = "";
+          }
+          syncPresetButtons();
+        });
+      }
+
+      const initialConfigId = new URLSearchParams(window.location.search).get("config");
+      if (initialConfigId) {
+        loadConfigurationById(initialConfigId);
+      }
+
+      loadPresets();
+      renderTemplateList();
+      renderTable();
+      renderGenerated();
+      syncButtons();
+    })();
+  </script>
+{% endblock %}

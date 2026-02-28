@@ -1,0 +1,1137 @@
+{% extends 'base.html' %}
+{% block title %}Site Manager{% endblock %}
+
+{% block main %}
+  {% macro element_card(element, site, type_label, badge_class, icon_class, compact=false, nested_class="", summary=None) %}
+    {% set desc_text = element.description or '' %}
+    <div
+      class="element-card{% if nested_class %} {{ nested_class }}{% endif %}"
+      data-element-id="{{ element.id }}"
+      data-element-type="{{ element.element_type }}"
+      data-element-name="{{ element.name }}"
+      data-site-id="{{ site.id }}"
+      data-site-name="{{ site.name }}"
+      data-drop-device="true"
+      data-update-url="{{ url_for('main.update_site_element', element_id=element.id) }}"
+      data-delete-url="{{ url_for('main.delete_site_element', element_id=element.id) }}"
+      data-original-name="{{ element.name }}"
+      data-original-desc="{{ desc_text }}"
+      data-element-collapsible="true"
+      {% if compact %}draggable="true" data-element-drag{% endif %}
+    >
+      <div class="element-header">
+        <div class="element-edit-fields">
+          <div class="element-view" data-element-view>
+            <div class="fw-semibold d-flex align-items-center gap-2" data-element-title>
+              <i class="bi {{ icon_class }} element-type-icon"></i>
+              <span>{{ element.name }}</span>
+            </div>
+            {% if not compact %}
+              <div class="text-muted small" data-element-desc>
+                {% if desc_text %}
+                  {{ desc_text }}
+                {% else %}
+                  No description
+                {% endif %}
+              </div>
+            {% endif %}
+          </div>
+          <div class="element-edit d-none" data-element-edit>
+            <input class="form-control form-control-sm element-name-input" type="text" value="{{ element.name }}" data-element-name-input>
+            <textarea class="form-control form-control-sm mt-2 element-desc-input" rows="2" data-element-desc-input placeholder="Description">{{ desc_text }}</textarea>
+          </div>
+        </div>
+        <div class="element-actions" data-element-actions>
+          <button class="btn btn-sm btn-outline-secondary element-action" type="button" data-edit-element title="Edit">
+            <i class="bi bi-pencil"></i>
+          </button>
+          <button class="btn btn-sm btn-outline-danger element-action" type="button" data-delete-element title="Delete">
+            <i class="bi bi-trash"></i>
+          </button>
+          <button class="btn btn-sm btn-outline-secondary element-action" type="button" data-element-toggle>
+            Expand
+          </button>
+          {% if not compact %}
+            <span class="element-drag-handle element-action" role="button" draggable="true" data-element-drag title="Drag">
+              <i class="bi bi-grip-vertical"></i>
+            </span>
+            <span class="badge bg-light text-dark element-type-pill">
+              <i class="bi {{ icon_class }} me-1"></i>{{ type_label }}
+            </span>
+          {% endif %}
+        </div>
+      </div>
+      {% if not compact and summary %}
+        <div class="element-summary">
+          {% if summary.child_label %}
+            <div class="element-summary-item">
+              <i class="bi {{ summary.child_icon }}"></i>
+              <span class="element-summary-label">{{ summary.child_label }}</span>
+              <span class="element-summary-count">{{ summary.child_count }}</span>
+            </div>
+          {% endif %}
+          <div class="element-summary-item">
+            <i class="bi bi-hdd-network"></i>
+            <span class="element-summary-label">Devices</span>
+            <span class="element-summary-count">{{ summary.device_count }}</span>
+          </div>
+        </div>
+      {% endif %}
+      {% if not compact %}
+        <div class="element-device-list" data-device-list>
+          {% for device in devices_by_element.get(element.id, []) %}
+            <div
+              class="device-card device-card--compact device-badge"
+              draggable="true"
+              data-device-id="{{ device.id }}"
+              data-device-name="{{ device.hostname }}"
+              data-search="{{ (device.hostname ~ ' ' ~ (device.ip_address or '') ~ ' ' ~ device.normalized_device_type) | lower }}"
+            >
+              <div class="device-card-header">
+                <div class="device-card-icon">
+                  <i class="bi {{ device.device_type_icon }} {{ device.device_type_tone }}"></i>
+                </div>
+                <div>
+                  <div class="fw-semibold">{{ device.hostname }}</div>
+                  <div class="text-muted small">{{ device.ip_address or 'No IP' }}</div>
+                  <div class="device-card-type">
+                    <i class="bi {{ device.device_type_icon }}" aria-hidden="true"></i>
+                    <span>{{ device.normalized_device_type }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          {% endfor %}
+          {% if not devices_by_element.get(element.id) %}
+            <div class="text-muted small device-placeholder">Drop devices here.</div>
+          {% endif %}
+        </div>
+      {% endif %}
+      <div class="element-children-wrapper d-none" data-element-children>
+        {{ caller() }}
+      </div>
+    </div>
+  {% endmacro %}
+
+  <div class="container">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">Site Manager</h1>
+        <p class="text-muted mb-0">Build sites, map locations, and place devices with drag and drop.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-outline-primary" type="button" id="siteSaveButton" disabled>Save changes</button>
+        <button class="btn btn-primary" type="button" data-bs-toggle="offcanvas" data-bs-target="#siteAddCanvas" aria-controls="siteAddCanvas">
+          Add site
+        </button>
+        <div class="text-muted small align-self-center" id="siteSaveStatus"></div>
+      </div>
+    </div>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }} py-2" role="alert">
+            {{ message }}
+          </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+
+    <div class="row g-4 site-manager-grid">
+      <div class="col-12 col-lg-8">
+        <div class="site-layout-panel">
+          {% if site_views %}
+            {% for view in site_views %}
+              {% set site = view.site %}
+              <section
+                class="site-board"
+                data-site-id="{{ site.id }}"
+                data-site-name="{{ site.name }}"
+                data-site-update-url="{{ url_for('main.update_site', site_id=site.id) }}"
+                data-site-delete-url="{{ url_for('main.delete_site', site_id=site.id) }}"
+              >
+                <div class="site-board-header">
+                  <div class="site-summary" data-site-summary>
+                    <div class="d-flex flex-column flex-lg-row justify-content-between align-items-start gap-3">
+                      <div>
+                        <h2 class="h5 mb-1" data-site-title>{{ site.name }}</h2>
+                        <div class="text-muted small" data-site-location>
+                          {{ site.location or 'Location not set' }}
+                          {% if site.address %}
+                            <span class="text-muted">| {{ site.address }}</span>
+                          {% endif %}
+                        </div>
+                        {% if site.contact_name or site.contact_email or site.contact_phone %}
+                          <div class="small text-muted" data-site-contact>
+                            Contact:
+                            {% if site.contact_name %}{{ site.contact_name }}{% endif %}
+                            {% if site.contact_email %}{{ site.contact_email }}{% endif %}
+                            {% if site.contact_phone %}{{ site.contact_phone }}{% endif %}
+                          </div>
+                        {% endif %}
+                        {% if site.description %}
+                          <div class="small text-muted" data-site-description>{{ site.description }}</div>
+                        {% endif %}
+                      </div>
+                      <div class="d-flex flex-wrap gap-2">
+                        <button class="btn btn-sm btn-outline-secondary" type="button" data-site-toggle>Expand Site</button>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" data-site-edit-toggle>Edit Site</button>
+                        <button class="btn btn-sm btn-outline-danger" type="button" data-site-delete>Delete Site</button>
+                      </div>
+                    </div>
+                    <div class="site-summary-metrics mt-3">
+                      <div class="site-summary-item">
+                        <div class="site-summary-icon">
+                          <i class="bi bi-buildings"></i>
+                        </div>
+                        <div>
+                          <div class="text-muted small">Buildings</div>
+                          <div class="fw-semibold">{{ view.summary_counts.buildings }}</div>
+                        </div>
+                      </div>
+                      <div class="site-summary-item">
+                        <div class="site-summary-icon">
+                          <i class="bi bi-door-closed"></i>
+                        </div>
+                        <div>
+                          <div class="text-muted small">Rooms</div>
+                          <div class="fw-semibold">{{ view.summary_counts.rooms }}</div>
+                        </div>
+                      </div>
+                      <div class="site-summary-item">
+                        <div class="site-summary-icon">
+                          <i class="bi bi-server"></i>
+                        </div>
+                        <div>
+                          <div class="text-muted small">Racks</div>
+                          <div class="fw-semibold">{{ view.summary_counts.racks }}</div>
+                        </div>
+                      </div>
+                      <div class="site-summary-item">
+                        <div class="site-summary-icon">
+                          <i class="bi bi-hdd-network"></i>
+                        </div>
+                        <div>
+                          <div class="text-muted small">Devices</div>
+                          <div class="fw-semibold">{{ view.summary_counts.devices }}</div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="site-dropzone site-dropzone-inline d-none" data-site-dropzone data-site-id="{{ site.id }}" data-site-name="{{ site.name }}" data-accept="sublocation">
+                      <div class="small text-muted">Drop buildings or devices here</div>
+                      <div class="device-badges" data-device-list>
+                        {% for device in unassigned_by_site.get(site.id, []) %}
+                          <div
+                            class="device-card device-card--compact device-badge"
+                            draggable="true"
+                            data-device-id="{{ device.id }}"
+                            data-device-name="{{ device.hostname }}"
+                            data-search="{{ (device.hostname ~ ' ' ~ (device.ip_address or '') ~ ' ' ~ device.normalized_device_type) | lower }}"
+                          >
+                            <div class="device-card-header">
+                              <div class="device-card-icon">
+                                <i class="bi {{ device.device_type_icon }} {{ device.device_type_tone }}"></i>
+                              </div>
+                              <div>
+                                <div class="fw-semibold">{{ device.hostname }}</div>
+                                <div class="text-muted small">{{ device.ip_address or 'No IP' }}</div>
+                                <div class="device-card-type">
+                                  <i class="bi {{ device.device_type_icon }}" aria-hidden="true"></i>
+                                  <span>{{ device.normalized_device_type }}</span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        {% endfor %}
+                        {% if not unassigned_by_site.get(site.id) %}
+                          <div class="text-muted small device-placeholder">No unassigned devices.</div>
+                        {% endif %}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="site-edit d-none" data-site-edit>
+                    <div class="row g-2">
+                      <div class="col-12 col-lg-6">
+                        <label class="form-label small text-muted mb-1">Site name</label>
+                        <input class="form-control form-control-sm" type="text" value="{{ site.name }}" data-site-name-input>
+                      </div>
+                      <div class="col-12 col-lg-6">
+                        <label class="form-label small text-muted mb-1">Location</label>
+                        <input class="form-control form-control-sm" type="text" value="{{ site.location or '' }}" data-site-location-input>
+                      </div>
+                      <div class="col-12">
+                        <label class="form-label small text-muted mb-1">Address</label>
+                        <input class="form-control form-control-sm" type="text" value="{{ site.address or '' }}" data-site-address-input>
+                      </div>
+                      <div class="col-12 col-lg-4">
+                        <label class="form-label small text-muted mb-1">Contact name</label>
+                        <input class="form-control form-control-sm" type="text" value="{{ site.contact_name or '' }}" data-site-contact-name-input>
+                      </div>
+                      <div class="col-12 col-lg-4">
+                        <label class="form-label small text-muted mb-1">Contact email</label>
+                        <input class="form-control form-control-sm" type="email" value="{{ site.contact_email or '' }}" data-site-contact-email-input>
+                      </div>
+                      <div class="col-12 col-lg-4">
+                        <label class="form-label small text-muted mb-1">Contact phone</label>
+                        <input class="form-control form-control-sm" type="text" value="{{ site.contact_phone or '' }}" data-site-contact-phone-input>
+                      </div>
+                      <div class="col-12">
+                        <label class="form-label small text-muted mb-1">Description</label>
+                        <textarea class="form-control form-control-sm" rows="2" data-site-description-input>{{ site.description or '' }}</textarea>
+                      </div>
+                    </div>
+                    <div class="d-flex gap-2 mt-2">
+                      <button class="btn btn-sm btn-primary" type="button" data-site-save>Save</button>
+                      <button class="btn btn-sm btn-outline-secondary" type="button" data-site-cancel>Cancel</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="site-board-body d-none" data-site-body>
+                  {% if view.unlinked_rooms or view.unlinked_racks or view.unlinked_units %}
+                    <div class="site-level site-unlinked" data-unlinked-section>
+                      <div class="d-flex justify-content-between align-items-center mb-2">
+                        <div class="site-level-title mb-0">Unlinked elements</div>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" data-unlinked-toggle>
+                          Show unlinked
+                        </button>
+                      </div>
+                      <div class="site-unlinked-grid d-none" data-unlinked-body>
+                        <div class="unlinked-zone element-dropzone" data-accept="room" data-site-id="{{ site.id }}">
+                          <div class="unlinked-zone-title">Rooms without parent</div>
+                          {% for room in view.unlinked_rooms %}
+                            {% call element_card(room, site, "Room", "text-bg-primary", "bi-door-closed", true, "element-card--nested", view.element_summaries.get(room.id)) %}
+                              <div class="element-children element-dropzone" data-accept="rack" data-parent-id="{{ room.id }}" data-parent-type="room">
+                                <div class="element-children-title">Racks</div>
+                                {% for rack in view.racks_by_room.get(room.id, []) %}
+                                  {% call element_card(rack, site, "Rack", "text-bg-warning", "bi-server", true, "element-card--nested-2", view.element_summaries.get(rack.id)) %}
+                                    <div class="element-children element-dropzone" data-accept="rack_unit" data-parent-id="{{ rack.id }}" data-parent-type="rack">
+                                      <div class="element-children-title">Rack units</div>
+                                      {% for unit in view.units_by_rack.get(rack.id, []) %}
+                                        {% call element_card(unit, site, "Rack unit", "text-bg-success", "bi-hdd-stack", true, "element-card--nested-3", view.element_summaries.get(unit.id)) %}
+                                        {% endcall %}
+                                      {% else %}
+                                        <div class="text-muted small element-placeholder drop-hint">Drop rack units here.</div>
+                                      {% endfor %}
+                                    </div>
+                                  {% endcall %}
+                                {% else %}
+                                  <div class="text-muted small element-placeholder drop-hint">Drop racks here.</div>
+                                {% endfor %}
+                              </div>
+                            {% endcall %}
+                          {% else %}
+                            <div class="text-muted small element-placeholder drop-hint">Drop rooms here to detach.</div>
+                          {% endfor %}
+                        </div>
+                        <div class="unlinked-zone element-dropzone" data-accept="rack" data-site-id="{{ site.id }}">
+                          <div class="unlinked-zone-title">Racks without parent</div>
+                          {% for rack in view.unlinked_racks %}
+                            {% call element_card(rack, site, "Rack", "text-bg-warning", "bi-server", true, "element-card--nested-2", view.element_summaries.get(rack.id)) %}
+                              <div class="element-children element-dropzone" data-accept="rack_unit" data-parent-id="{{ rack.id }}" data-parent-type="rack">
+                                <div class="element-children-title">Rack units</div>
+                                {% for unit in view.units_by_rack.get(rack.id, []) %}
+                                  {% call element_card(unit, site, "Rack unit", "text-bg-success", "bi-hdd-stack", true, "element-card--nested-3", view.element_summaries.get(unit.id)) %}
+                                  {% endcall %}
+                                {% else %}
+                                  <div class="text-muted small element-placeholder drop-hint">Drop rack units here.</div>
+                                {% endfor %}
+                              </div>
+                            {% endcall %}
+                          {% else %}
+                            <div class="text-muted small element-placeholder drop-hint">Drop racks here to detach.</div>
+                          {% endfor %}
+                        </div>
+                        <div class="unlinked-zone element-dropzone" data-accept="rack_unit" data-site-id="{{ site.id }}">
+                          <div class="unlinked-zone-title">Rack units without parent</div>
+                          {% for unit in view.unlinked_units %}
+                            {% call element_card(unit, site, "Rack unit", "text-bg-success", "bi-hdd-stack", true, "element-card--nested-3", view.element_summaries.get(unit.id)) %}
+                            {% endcall %}
+                          {% else %}
+                            <div class="text-muted small element-placeholder drop-hint">Drop rack units here to detach.</div>
+                          {% endfor %}
+                        </div>
+                      </div>
+                    </div>
+                  {% endif %}
+                  <div class="site-level">
+                    <div class="site-level-title">Buildings</div>
+                    <div class="site-level-body" data-sublocation-list>
+                      {% if view.sublocations %}
+                        {% for sublocation in view.sublocations %}
+                          {% call element_card(sublocation, site, "Building", "text-bg-info", "bi-buildings", false, "", view.element_summaries.get(sublocation.id)) %}
+                            <div class="element-children element-dropzone" data-accept="room" data-parent-id="{{ sublocation.id }}" data-parent-type="sublocation">
+                              <div class="element-children-title">Rooms</div>
+                              {% for room in view.rooms_by_sublocation.get(sublocation.id, []) %}
+                                {% call element_card(room, site, "Room", "text-bg-primary", "bi-door-closed", false, "element-card--nested", view.element_summaries.get(room.id)) %}
+                                  <div class="element-children element-dropzone" data-accept="rack" data-parent-id="{{ room.id }}" data-parent-type="room">
+                                    <div class="element-children-title">Racks</div>
+                                    {% for rack in view.racks_by_room.get(room.id, []) %}
+                                      {% call element_card(rack, site, "Rack", "text-bg-warning", "bi-server", false, "element-card--nested-2", view.element_summaries.get(rack.id)) %}
+                                        <div class="element-children element-dropzone" data-accept="rack_unit" data-parent-id="{{ rack.id }}" data-parent-type="rack">
+                                          <div class="element-children-title">Rack units</div>
+                                          {% for unit in view.units_by_rack.get(rack.id, []) %}
+                                            {% call element_card(unit, site, "Rack unit", "text-bg-success", "bi-hdd-stack", false, "element-card--nested-3", view.element_summaries.get(unit.id)) %}
+                                            {% endcall %}
+                                          {% else %}
+                                            <div class="text-muted small element-placeholder drop-hint">Drop rack units here.</div>
+                                          {% endfor %}
+                                        </div>
+                                      {% endcall %}
+                                    {% else %}
+                                      <div class="text-muted small element-placeholder drop-hint">Drop racks here.</div>
+                                    {% endfor %}
+                                  </div>
+                                {% endcall %}
+                              {% else %}
+                                <div class="text-muted small element-placeholder drop-hint">Drop rooms here.</div>
+                              {% endfor %}
+                            </div>
+                          {% endcall %}
+                        {% endfor %}
+                      {% else %}
+                        <div class="text-muted small element-placeholder">No buildings yet. Drag elements to start building the site.</div>
+                      {% endif %}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            {% endfor %}
+          {% else %}
+            <div class="text-muted">No sites yet. Create your first site to start mapping devices.</div>
+          {% endif %}
+        </div>
+      </div>
+      <div class="col-12 col-lg-4">
+        <div class="card shadow-sm element-panel mb-3">
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-3">
+              <div>
+                <div class="text-uppercase small text-muted">Elements</div>
+                <div class="fw-semibold">Drag elements into the site layout</div>
+              </div>
+            </div>
+            <div class="element-palette" id="elementPalette">
+              <div class="element-type-card" draggable="true" data-element-type="sublocation" data-element-label="Building">
+                <div class="element-type-icon">
+                  <i class="bi bi-buildings"></i>
+                </div>
+                <div>
+                  <div class="fw-semibold">Building</div>
+                  <div class="text-muted small">Site building</div>
+                </div>
+              </div>
+              <div class="element-type-card" draggable="true" data-element-type="room" data-element-label="Room">
+                <div class="element-type-icon">
+                  <i class="bi bi-door-closed"></i>
+                </div>
+                <div>
+                  <div class="fw-semibold">Room</div>
+                  <div class="text-muted small">Within a building</div>
+                </div>
+              </div>
+              <div class="element-type-card" draggable="true" data-element-type="rack" data-element-label="Rack">
+                <div class="element-type-icon">
+                  <i class="bi bi-server"></i>
+                </div>
+                <div>
+                  <div class="fw-semibold">Rack</div>
+                  <div class="text-muted small">Within a room</div>
+                </div>
+              </div>
+              <div class="element-type-card" draggable="true" data-element-type="rack_unit" data-element-label="Rack Unit">
+                <div class="element-type-icon">
+                  <i class="bi bi-hdd-stack"></i>
+                </div>
+                <div>
+                  <div class="fw-semibold">Rack Unit</div>
+                  <div class="text-muted small">Within a rack</div>
+                </div>
+              </div>
+            </div>
+            <div class="small text-muted mt-2">Drop onto a site or parent to create a new element.</div>
+          </div>
+        </div>
+        <div class="card shadow-sm device-panel">
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-3">
+              <div>
+                <div class="text-uppercase small text-muted">Devices</div>
+                <div class="fw-semibold">Drag devices into the site layout</div>
+              </div>
+              <div class="text-muted small" id="deviceCount"></div>
+            </div>
+            <div class="device-dropzone mb-3" id="devicePoolDropzone">
+              <div class="small text-muted">Drop here to return a device to the list</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="deviceFilter">Filter devices</label>
+              <input class="form-control" id="deviceFilter" type="text" placeholder="Search by hostname, IP, type, or location">
+            </div>
+            <div class="device-pool" id="devicePool">
+              {% for device in unassigned_devices %}
+                {% set location_label = device_location_labels.get(device.id, 'Unassigned') %}
+                <div
+                  class="device-card"
+                  draggable="true"
+                  data-device-id="{{ device.id }}"
+                  data-device-name="{{ device.hostname }}"
+                  data-search="{{ (device.hostname ~ ' ' ~ (device.ip_address or '') ~ ' ' ~ location_label ~ ' ' ~ device.normalized_device_type) | lower }}"
+                >
+                  <div class="device-card-header">
+                    <div class="device-card-icon">
+                      <i class="bi {{ device.device_type_icon }} {{ device.device_type_tone }}"></i>
+                    </div>
+                    <div>
+                      <div class="fw-semibold">{{ device.hostname }}</div>
+                      <div class="text-muted small">{{ device.ip_address or 'No IP' }}</div>
+                      <div class="device-card-type">
+                        <i class="bi {{ device.device_type_icon }}" aria-hidden="true"></i>
+                        <span>{{ device.normalized_device_type }}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="device-card-footer">
+                    <span class="badge bg-light text-dark">
+                      <i class="bi bi-geo-alt me-1"></i><span data-device-location>{{ location_label }}</span>
+                    </span>
+                  </div>
+                </div>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="offcanvas offcanvas-end" tabindex="-1" id="siteAddCanvas" aria-labelledby="siteAddCanvasLabel">
+    <div class="offcanvas-header">
+      <h5 class="offcanvas-title" id="siteAddCanvasLabel">Add site</h5>
+      <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+    </div>
+    <form method="post" action="{{ url_for('main.add_site_element') }}" class="offcanvas-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="element_type" value="site">
+      <div class="mb-3">
+        <label class="form-label" for="elementName">Site name</label>
+        <input class="form-control" id="elementName" name="name" type="text" required>
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="siteLocation">Site location</label>
+        <input class="form-control" id="siteLocation" name="location" type="text" placeholder="City, region, or campus">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="siteAddress">Address</label>
+        <input class="form-control" id="siteAddress" name="address" type="text" placeholder="Street, building, or delivery address">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="siteContactName">Point of contact</label>
+        <input class="form-control" id="siteContactName" name="contact_name" type="text" placeholder="Contact name">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="siteContactEmail">Contact email</label>
+        <input class="form-control" id="siteContactEmail" name="contact_email" type="email" placeholder="name@example.com">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="siteContactPhone">Contact phone</label>
+        <input class="form-control" id="siteContactPhone" name="contact_phone" type="text" placeholder="+1 555 555 5555">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="elementDescription">Description</label>
+        <textarea class="form-control" id="elementDescription" name="description" rows="3" placeholder="Optional notes"></textarea>
+      </div>
+      <div class="d-grid">
+        <button class="btn btn-primary" type="submit">Save site</button>
+      </div>
+    </form>
+  </div>
+{% endblock %}
+
+{% block code %}
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const unlinkedSections = document.querySelectorAll("[data-unlinked-section]");
+      unlinkedSections.forEach((section) => {
+        const toggle = section.querySelector("[data-unlinked-toggle]");
+        const body = section.querySelector("[data-unlinked-body]");
+        if (!toggle || !body) return;
+        const updateToggleLabel = () => {
+          toggle.textContent = body.classList.contains("d-none")
+            ? "Show unlinked"
+            : "Hide unlinked";
+        };
+        updateToggleLabel();
+        toggle.addEventListener("click", () => {
+          body.classList.toggle("d-none");
+          updateToggleLabel();
+        });
+      });
+
+      const csrfToken = document.getElementById("csrfToken")?.value;
+      const moveUrlTemplate = "{{ url_for('main.move_site_element', element_id=0) }}";
+      const assignUrlTemplate = "{{ url_for('main.assign_device_to_element', device_id=0) }}";
+      const createElementUrl = "{{ url_for('main.create_site_element') }}";
+      const bulkUpdateUrl = "{{ url_for('main.bulk_update_site_elements') }}";
+
+      const parsePayload = (event) => {
+        const raw =
+          event.dataTransfer?.getData("application/json") ||
+          event.dataTransfer?.getData("text/plain");
+        if (!raw) return null;
+        try {
+          return JSON.parse(raw);
+        } catch (error) {
+          return null;
+        }
+      };
+
+      const postJson = (url, data) => {
+        return fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken || "",
+          },
+          credentials: "same-origin",
+          body: JSON.stringify(data),
+        }).then((response) => response.json());
+      };
+
+      const siteBoards = document.querySelectorAll(".site-board");
+      siteBoards.forEach((board) => {
+        const body = board.querySelector("[data-site-body]");
+        const toggle = board.querySelector("[data-site-toggle]");
+        const dropzone = board.querySelector("[data-site-dropzone]");
+        const summary = board.querySelector("[data-site-summary]");
+        const editPanel = board.querySelector("[data-site-edit]");
+        const editToggle = board.querySelector("[data-site-edit-toggle]");
+        const saveButton = board.querySelector("[data-site-save]");
+        const cancelButton = board.querySelector("[data-site-cancel]");
+        const deleteButton = board.querySelector("[data-site-delete]");
+        const updateUrl = board.dataset.siteUpdateUrl;
+        const deleteUrl = board.dataset.siteDeleteUrl;
+
+        const setExpanded = (expanded) => {
+          if (body) {
+            body.classList.toggle("d-none", !expanded);
+          }
+          if (dropzone) {
+            dropzone.classList.toggle("d-none", !expanded);
+          }
+          if (toggle) {
+            toggle.textContent = expanded ? "Collapse Site" : "Expand Site";
+          }
+        };
+
+        const updateToggleLabel = () => {
+          if (!toggle || !body) return;
+          toggle.textContent = body.classList.contains("d-none")
+            ? "Expand Site"
+            : "Collapse Site";
+        };
+        if (body) {
+          setExpanded(!body.classList.contains("d-none"));
+        } else {
+          updateToggleLabel();
+        }
+        toggle?.addEventListener("click", () => {
+          const isExpanded = body ? body.classList.contains("d-none") : true;
+          setExpanded(isExpanded);
+        });
+
+        const setEditMode = (enabled) => {
+          if (summary) summary.classList.toggle("d-none", enabled);
+          if (editPanel) editPanel.classList.toggle("d-none", !enabled);
+        };
+        editToggle?.addEventListener("click", () => setEditMode(true));
+        cancelButton?.addEventListener("click", () => setEditMode(false));
+
+        saveButton?.addEventListener("click", () => {
+          if (!updateUrl) return;
+          const payload = {
+            name: (board.querySelector("[data-site-name-input]")?.value || "").trim(),
+            location: (board.querySelector("[data-site-location-input]")?.value || "").trim(),
+            address: (board.querySelector("[data-site-address-input]")?.value || "").trim(),
+            contact_name: (board.querySelector("[data-site-contact-name-input]")?.value || "").trim(),
+            contact_email: (board.querySelector("[data-site-contact-email-input]")?.value || "").trim(),
+            contact_phone: (board.querySelector("[data-site-contact-phone-input]")?.value || "").trim(),
+            description: (board.querySelector("[data-site-description-input]")?.value || "").trim(),
+          };
+          postJson(updateUrl, payload).then((result) => {
+            if (!result?.ok) {
+              alert(result?.error || "Update failed.");
+              return;
+            }
+            window.location.reload();
+          });
+        });
+
+        deleteButton?.addEventListener("click", () => {
+          if (!deleteUrl) return;
+          const name = board.dataset.siteName || "this site";
+          if (!confirm(`Delete ${name}? This will remove all site elements.`)) {
+            return;
+          }
+          postJson(deleteUrl, {}).then((result) => {
+            if (!result?.ok) {
+              alert(result?.error || "Delete failed.");
+              return;
+            }
+            window.location.reload();
+          });
+        });
+      });
+
+      const setDropHighlight = (target, active) => {
+        target.classList.toggle("dropzone-active", active);
+      };
+
+      const reloadPage = () => {
+        window.location.reload();
+      };
+
+      let draggedElementCard = null;
+
+      const dragHandles = document.querySelectorAll("[data-element-drag]");
+      dragHandles.forEach((handle) => {
+        handle.addEventListener("dragstart", (event) => {
+          const card = handle.closest(".element-card");
+          if (!card) return;
+          document.body.classList.add("is-dragging-element");
+          draggedElementCard = card;
+          const payload = {
+            kind: "element",
+            id: card.dataset.elementId,
+            elementType: card.dataset.elementType,
+          };
+          event.dataTransfer?.setData("application/json", JSON.stringify(payload));
+          event.dataTransfer?.setData("text/plain", JSON.stringify(payload));
+          event.dataTransfer.effectAllowed = "move";
+          card.classList.add("dragging");
+        });
+        handle.addEventListener("dragend", () => {
+          if (draggedElementCard) {
+            draggedElementCard.classList.remove("dragging");
+          }
+          draggedElementCard = null;
+          document.body.classList.remove("is-dragging-element");
+        });
+      });
+
+      const elementTypeCards = document.querySelectorAll(".element-type-card[draggable=\"true\"]");
+      elementTypeCards.forEach((card) => {
+        card.addEventListener("dragstart", (event) => {
+          const payload = {
+            kind: "element-type",
+            elementType: card.dataset.elementType,
+          };
+          document.body.classList.add("is-dragging-element");
+          event.dataTransfer?.setData("application/json", JSON.stringify(payload));
+          event.dataTransfer?.setData("text/plain", JSON.stringify(payload));
+          event.dataTransfer.effectAllowed = "copy";
+          card.classList.add("dragging");
+        });
+        card.addEventListener("dragend", () => {
+          card.classList.remove("dragging");
+          document.body.classList.remove("is-dragging-element");
+        });
+      });
+
+      document.addEventListener("dragend", () => {
+        document.body.classList.remove("is-dragging-element");
+      });
+
+      const registerDeviceDrag = (card) => {
+        if (!card) return;
+        card.addEventListener("dragstart", (event) => {
+          draggedElementCard = null;
+          const payload = {
+            kind: "device",
+            id: card.dataset.deviceId,
+            name: card.dataset.deviceName || card.textContent.trim(),
+          };
+          event.dataTransfer?.setData("application/json", JSON.stringify(payload));
+          event.dataTransfer?.setData("text/plain", JSON.stringify(payload));
+          event.dataTransfer.effectAllowed = "move";
+          card.classList.add("dragging");
+        });
+        card.addEventListener("dragend", () => {
+          card.classList.remove("dragging");
+        });
+      };
+
+      const devicePoolCards = Array.from(document.querySelectorAll(".device-card[draggable=\"true\"]"));
+      const deviceBadges = Array.from(document.querySelectorAll(".device-badge[draggable=\"true\"]"));
+      devicePoolCards.forEach(registerDeviceDrag);
+      deviceBadges.forEach(registerDeviceDrag);
+
+      const deviceFilter = document.getElementById("deviceFilter");
+      const deviceCount = document.getElementById("deviceCount");
+      const applyFilter = () => {
+        const term = (deviceFilter?.value || "").toLowerCase();
+        let visible = 0;
+        const cards = Array.from(document.querySelectorAll(".device-card"));
+        cards.forEach((card) => {
+          const haystack = card.dataset.search || "";
+          const match = haystack.includes(term);
+          card.classList.toggle("d-none", !match);
+          if (match) {
+            visible += 1;
+          }
+        });
+        if (deviceCount) {
+          deviceCount.textContent = `${visible} of ${cards.length} devices`;
+        }
+      };
+      deviceFilter?.addEventListener("input", applyFilter);
+      applyFilter();
+
+      const elementDropzones = document.querySelectorAll(".element-dropzone[data-accept]");
+      elementDropzones.forEach((zone) => {
+        zone.addEventListener("dragover", (event) => {
+          const payload = parsePayload(event);
+          event.preventDefault();
+          const acceptsExisting =
+            payload &&
+            payload.kind === "element" &&
+            payload.elementType === zone.dataset.accept;
+          const acceptsNew =
+            payload &&
+            payload.kind === "element-type" &&
+            payload.elementType === zone.dataset.accept;
+          if (acceptsExisting || acceptsNew) {
+            setDropHighlight(zone, true);
+          }
+        });
+        zone.addEventListener("dragleave", () => {
+          setDropHighlight(zone, false);
+        });
+        zone.addEventListener("drop", (event) => {
+          const payload = parsePayload(event);
+          if (!payload) return;
+          if (payload.elementType !== zone.dataset.accept) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setDropHighlight(zone, false);
+          const targetParentId = zone.dataset.parentId;
+          const targetSiteId = zone.dataset.siteId;
+          if (payload.kind === "element") {
+            const payloadData = {};
+            if (targetParentId) {
+              payloadData.parent_id = targetParentId;
+            }
+            if (targetSiteId) {
+              payloadData.site_id = targetSiteId;
+            }
+            postJson(moveUrlTemplate.replace("0", payload.id), payloadData).then((result) => {
+              if (result?.ok) {
+                reloadPage();
+              }
+            });
+          }
+          if (payload.kind === "element-type") {
+            const payloadData = {
+              element_type: payload.elementType,
+            };
+            if (targetParentId) {
+              payloadData.parent_id = targetParentId;
+            }
+            if (targetSiteId) {
+              payloadData.site_id = targetSiteId;
+            }
+            postJson(createElementUrl, payloadData).then((result) => {
+              if (result?.ok) {
+                reloadPage();
+              }
+            });
+          }
+        });
+      });
+
+      const siteDropzones = document.querySelectorAll(".site-dropzone");
+      siteDropzones.forEach((zone) => {
+        zone.addEventListener("dragover", (event) => {
+          const payload = parsePayload(event);
+          const acceptsElement =
+            payload?.kind === "element" && payload.elementType === "sublocation";
+          const acceptsNew =
+            payload?.kind === "element-type" && payload.elementType === "sublocation";
+          const acceptsDevice = payload?.kind === "device";
+          event.preventDefault();
+          if (acceptsElement || acceptsNew || acceptsDevice) {
+            setDropHighlight(zone, true);
+          }
+        });
+        zone.addEventListener("dragleave", () => {
+          setDropHighlight(zone, false);
+        });
+        zone.addEventListener("drop", (event) => {
+          const payload = parsePayload(event);
+          if (!payload) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setDropHighlight(zone, false);
+          const siteId = zone.dataset.siteId;
+          if (payload.kind === "element" && payload.elementType === "sublocation") {
+            postJson(moveUrlTemplate.replace("0", payload.id), {
+              site_id: siteId,
+            }).then((result) => {
+              if (result?.ok) {
+                reloadPage();
+              }
+            });
+            return;
+          }
+          if (payload.kind === "element-type" && payload.elementType === "sublocation") {
+            postJson(createElementUrl, {
+              element_type: payload.elementType,
+              site_id: siteId,
+            }).then((result) => {
+              if (result?.ok) {
+                reloadPage();
+              }
+            });
+            return;
+          }
+          if (payload.kind === "device") {
+            postJson(assignUrlTemplate.replace("0", payload.id), {
+              site_id: siteId,
+            }).then((result) => {
+              if (result?.ok) {
+                reloadPage();
+              }
+            });
+          }
+        });
+      });
+
+      const deviceDropTargets = document.querySelectorAll(".element-card[data-drop-device=\"true\"]");
+      deviceDropTargets.forEach((target) => {
+        target.addEventListener("dragover", (event) => {
+          const payload = parsePayload(event);
+          event.preventDefault();
+          if (payload && payload.kind === "device") {
+            setDropHighlight(target, true);
+          }
+        });
+        target.addEventListener("dragleave", () => {
+          setDropHighlight(target, false);
+        });
+        target.addEventListener("drop", (event) => {
+          const payload = parsePayload(event);
+          if (!payload || payload.kind !== "device") return;
+          event.preventDefault();
+          event.stopPropagation();
+          setDropHighlight(target, false);
+          const elementId = target.dataset.elementId;
+          postJson(assignUrlTemplate.replace("0", payload.id), {
+            element_id: elementId,
+          }).then((result) => {
+            if (result?.ok) {
+              reloadPage();
+            }
+          });
+        });
+      });
+
+      const devicePoolDropzone = document.getElementById("devicePoolDropzone");
+      if (devicePoolDropzone) {
+        devicePoolDropzone.addEventListener("dragover", (event) => {
+          const payload = parsePayload(event);
+          if (payload?.kind !== "device") return;
+          event.preventDefault();
+          setDropHighlight(devicePoolDropzone, true);
+        });
+        devicePoolDropzone.addEventListener("dragleave", () => {
+          setDropHighlight(devicePoolDropzone, false);
+        });
+        devicePoolDropzone.addEventListener("drop", (event) => {
+          const payload = parsePayload(event);
+          if (!payload || payload.kind !== "device") return;
+          event.preventDefault();
+          event.stopPropagation();
+          setDropHighlight(devicePoolDropzone, false);
+          postJson(assignUrlTemplate.replace("0", payload.id), {}).then((result) => {
+            if (result?.ok) {
+              reloadPage();
+            }
+          });
+        });
+      }
+
+      const saveButton = document.getElementById("siteSaveButton");
+      const saveStatus = document.getElementById("siteSaveStatus");
+      const dirtyElements = new Set();
+      let hasUnsavedChanges = false;
+
+      const updateSaveState = () => {
+        const hasDirty = dirtyElements.size > 0;
+        hasUnsavedChanges = hasDirty;
+        if (saveButton) {
+          saveButton.disabled = !hasDirty;
+        }
+        if (!hasDirty && saveStatus) {
+          saveStatus.textContent = "";
+        }
+      };
+
+      const getCardValues = (card) => {
+        const nameInput = card.querySelector("[data-element-name-input]");
+        const descInput = card.querySelector("[data-element-desc-input]");
+        return {
+          name: (nameInput?.value || "").trim(),
+          description: (descInput?.value || "").trim(),
+        };
+      };
+
+      const evaluateDirty = (card) => {
+        const values = getCardValues(card);
+        const originalName = (card.dataset.originalName || "").trim();
+        const originalDesc = (card.dataset.originalDesc || "").trim();
+        const isDirty = values.name !== originalName || values.description !== originalDesc;
+        if (isDirty) {
+          dirtyElements.add(card);
+        } else {
+          dirtyElements.delete(card);
+        }
+        card.classList.toggle("is-dirty", isDirty);
+        updateSaveState();
+      };
+
+      const elementCards = document.querySelectorAll(".element-card");
+      elementCards.forEach((card) => {
+        const editButton = card.querySelector("[data-edit-element]");
+        const deleteButton = card.querySelector("[data-delete-element]");
+        const collapseToggle = card.querySelector("[data-element-toggle]");
+        const childrenWrapper = card.querySelector("[data-element-children]");
+        const viewBlock = card.querySelector("[data-element-view]");
+        const editBlock = card.querySelector("[data-element-edit]");
+        const nameInput = card.querySelector("[data-element-name-input]");
+        const descInput = card.querySelector("[data-element-desc-input]");
+
+        const hasChildrenContent = childrenWrapper && childrenWrapper.innerHTML.trim() !== "";
+        if (!hasChildrenContent && collapseToggle) {
+          collapseToggle.classList.add("d-none");
+        }
+        if (collapseToggle && childrenWrapper) {
+          const updateCollapseLabel = () => {
+            collapseToggle.textContent = childrenWrapper.classList.contains("d-none")
+              ? "Expand"
+              : "Collapse";
+          };
+          updateCollapseLabel();
+          collapseToggle.addEventListener("click", () => {
+            childrenWrapper.classList.toggle("d-none");
+            updateCollapseLabel();
+          });
+        }
+
+        nameInput?.addEventListener("input", () => evaluateDirty(card));
+        descInput?.addEventListener("input", () => evaluateDirty(card));
+
+        editButton?.addEventListener("click", () => {
+          const isEditing = !card.classList.contains("is-editing");
+          card.classList.toggle("is-editing", isEditing);
+          viewBlock?.classList.toggle("d-none", isEditing);
+          editBlock?.classList.toggle("d-none", !isEditing);
+          if (isEditing) {
+            nameInput?.focus();
+          }
+        });
+
+        deleteButton?.addEventListener("click", () => {
+          const name = card.dataset.elementName || "this element";
+          if (!confirm(`Delete ${name}? This will remove any child elements.`)) {
+            return;
+          }
+          const deleteUrl = card.dataset.deleteUrl;
+          postJson(deleteUrl, {})
+            .then((result) => {
+              if (!result?.ok) {
+                return;
+              }
+              dirtyElements.delete(card);
+              updateSaveState();
+              const siteBoard = card.closest(".site-board");
+              const siteList = siteBoard?.querySelector(".site-dropzone [data-device-list]");
+              if (siteList) {
+                siteList.querySelectorAll(".device-placeholder").forEach((node) => node.remove());
+                const badges = Array.from(card.querySelectorAll(".device-badge"));
+                badges.forEach((badge) => {
+                  badge.classList.add("device-card", "device-card--compact");
+                  badge.classList.remove("badge", "text-bg-secondary", "me-1", "mb-1");
+                  badge.setAttribute("draggable", "true");
+                  siteList.appendChild(badge);
+                });
+              }
+              card.remove();
+            });
+        });
+      });
+
+      saveButton?.addEventListener("click", () => {
+        if (!dirtyElements.size || !bulkUpdateUrl) {
+          return;
+        }
+        const payload = {
+          elements: Array.from(dirtyElements).map((card) => {
+            const values = getCardValues(card);
+            return {
+              id: parseInt(card.dataset.elementId, 10),
+              name: values.name,
+              description: values.description,
+            };
+          }),
+        };
+        if (saveStatus) {
+          saveStatus.textContent = "Saving...";
+        }
+        postJson(bulkUpdateUrl, payload)
+          .then((result) => {
+            if (!result?.ok) {
+              if (saveStatus) {
+                saveStatus.textContent = result?.error || "Save failed.";
+              }
+              return;
+            }
+            dirtyElements.forEach((card) => {
+              const values = getCardValues(card);
+              card.dataset.originalName = values.name;
+              card.dataset.originalDesc = values.description;
+              card.dataset.elementName = values.name;
+              const title = card.querySelector("[data-element-title]");
+              const desc = card.querySelector("[data-element-desc]");
+              if (title) {
+                title.textContent = values.name;
+              }
+              if (desc) {
+                desc.textContent = values.description || "No description";
+              }
+              card.classList.remove("is-dirty");
+            });
+            dirtyElements.clear();
+            updateSaveState();
+            if (saveStatus) {
+              saveStatus.textContent = "Saved.";
+            }
+          })
+          .catch(() => {
+            if (saveStatus) {
+              saveStatus.textContent = "Save failed.";
+            }
+          });
+      });
+
+      window.addEventListener("beforeunload", (event) => {
+        if (!hasUnsavedChanges) {
+          return;
+        }
+        event.preventDefault();
+        event.returnValue = "";
+      });
+    })();
+  </script>
+{% endblock %}

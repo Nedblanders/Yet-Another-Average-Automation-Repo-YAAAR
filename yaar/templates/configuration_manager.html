@@ -1,0 +1,1183 @@
+{% extends 'base.html' %}
+{% block title %}Configuration Manager{% endblock %}
+
+{% block main %}
+  <div class="container script-manager-page configuration-manager-page">
+    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">Configuration Manager</h1>
+        <p class="text-muted mb-0">Manage reusable device configurations, templates, and inline notes.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-outline-secondary" id="refreshScriptsBtn">Refresh</button>
+        <a class="btn btn-primary{% if not can_manage %} disabled{% endif %}" id="newScriptBtn" href="{{ url_for('main.configuration_workspace') }}?new=1"{% if not can_manage %} tabindex="-1" aria-disabled="true"{% endif %}>New configuration</a>
+      </div>
+    </div>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }} py-2" role="alert">
+            {{ message }}
+          </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    <div class="row g-4 script-manager-layout configuration-manager-layout" id="scriptManagerLayout">
+      <div class="col-12 col-xl-5 script-list-col" id="scriptListColumn">
+        <div class="card shadow-sm h-100 config-list-card">
+          <div class="config-list-rail" id="configListRail" aria-hidden="true">
+            <button
+              type="button"
+              class="btn btn-outline-secondary btn-sm config-list-rail-btn"
+              id="expandConfigListBtn"
+              title="Expand configurations list"
+            >
+              <i class="bi bi-chevron-double-right"></i>
+              <span class="visually-hidden">Expand configurations list</span>
+            </button>
+            <div class="config-list-rail-label">Configuration Browser</div>
+          </div>
+          <div class="card-body config-list-body">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-3">
+              <div>
+                <h2 class="h5 mb-1">Configurations</h2>
+                <div class="text-muted small" id="scriptCountLabel">{{ configurations|length }} total</div>
+              </div>
+              <div class="d-flex flex-wrap gap-2 align-items-center">
+                <div class="input-group input-group-sm">
+                  <span class="input-group-text"><i class="bi bi-search"></i></span>
+                  <input type="text" class="form-control" id="configSearchInput" placeholder="Search configurations">
+                </div>
+                <select class="form-select form-select-sm" id="configTypeFilter">
+                  <option value="all" selected>All types</option>
+                  <option value="full">Full configurations</option>
+                  <option value="partial">Partial templates</option>
+                </select>
+              </div>
+            </div>
+            {% if configurations %}
+              <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle resizable-table script-table">
+                  <thead class="table-dark">
+                    <tr>
+                      <th scope="col">Configuration</th>
+                      <th scope="col">Created By</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Updated</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scriptTableBody">
+                    {% for config in configurations %}
+                      {% set status = config.status or 'disabled' %}
+                      {% set review = config.review_status or 'draft' %}
+                      {% if status == 'enabled' %}
+                        {% set status_class = 'text-bg-success' %}
+                      {% elif status == 'paused' %}
+                        {% set status_class = 'text-bg-warning' %}
+                      {% else %}
+                        {% set status_class = 'text-bg-secondary' %}
+                      {% endif %}
+                      {% if review == 'approved' %}
+                        {% set review_class = 'text-bg-success' %}
+                      {% elif review == 'in_review' %}
+                        {% set review_class = 'text-bg-info' %}
+                      {% else %}
+                        {% set review_class = 'text-bg-secondary' %}
+                      {% endif %}
+                      {% set config_type = config.config_type or 'full' %}
+                      <tr class="script-row" data-script-id="{{ config.id }}" data-config-type="{{ config_type }}" data-config-name="{{ config.name|lower }}">
+                        <td>
+                          <div class="fw-semibold script-name">{{ config.name }}</div>
+                          <div class="small text-muted">
+                            <span class="badge text-bg-secondary text-uppercase">{{ config_type }}</span>
+                            <span class="mx-1 text-muted">|</span>
+                            <span class="script-category">{{ config.vendor|title if config.vendor else 'Cisco' }}</span>
+                            <span class="mx-1 text-muted">|</span>
+                            <span class="script-description">{{ config.applicability or 'Any device' }}</span>
+                            <span class="mx-1 text-muted">|</span>
+                            <span class="script-description">{{ config.target_model or 'Any model' }}</span>
+                          </div>
+                          <div class="small text-muted">{{ config.description or 'No description' }}</div>
+                        </td>
+                        <td class="script-creator">
+                          {% set creator_name = config.creator or '-' %}
+                          {% set creator_initials = config.creator_initials or (creator_name[:2]|upper if creator_name != '-' else '?') %}
+                          <div class="creator-pill creator-pill--row">
+                            <span class="creator-avatar-badge creator-avatar-badge--sm">
+                              {% if config.creator_profile_image_url and creator_name != '-' %}
+                                <img src="{{ config.creator_profile_image_url }}" alt="{{ creator_name }}">
+                              {% else %}
+                                {{ creator_initials }}
+                              {% endif %}
+                            </span>
+                            <span class="creator-pill-name">{{ creator_name }}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="d-flex flex-column gap-1">
+                            <span class="badge script-status-badge {{ status_class }}">{{ status|replace('_', ' ')|title }}</span>
+                            <span class="badge script-review-badge {{ review_class }}">{{ review|replace('_', ' ')|title }}</span>
+                          </div>
+                        </td>
+                        <td class="script-updated">{{ config.updated_at_display or '-' }}</td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="text-muted mb-0">No configurations created yet.</p>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-xl-7 script-detail-col" id="scriptDetailColumn">
+        <div class="card shadow-sm h-100">
+          <div class="card-body d-flex flex-column">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start gap-2 mb-3">
+              <div>
+                <h2 class="h5 mb-1" id="scriptDetailTitle">Select a configuration</h2>
+                <p class="text-muted mb-0" id="scriptDetailSub">Select a configuration to get started.</p>
+              </div>
+              <div class="d-flex flex-wrap gap-2" id="scriptDetailActions">
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="toggleScriptListBtn" title="Collapse configurations list to compact rail">
+                  <i class="bi bi-layout-sidebar-inset" id="toggleScriptListIcon"></i>
+                  <span class="d-none d-sm-inline" id="toggleScriptListLabel">Compact list</span>
+                </button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="versionsBtn" disabled>Versions</button>
+                <a class="btn btn-outline-secondary btn-sm disabled" id="generatorConfigBtn" href="#" aria-disabled="true">
+                  <i class="bi bi-lightning-charge"></i> Generate
+                </a>
+                {% if can_manage %}
+                  <a class="btn btn-primary btn-sm disabled" id="workspaceScriptBtn" href="#" aria-disabled="true">Open Workspace</a>
+                  <button type="button" class="btn btn-outline-danger btn-sm" id="deleteScriptBtn" disabled>Delete</button>
+                {% endif %}
+              </div>
+            </div>
+
+            <div id="scriptDetailEmpty" class="flex-grow-1 d-flex flex-column align-items-center justify-content-center text-center text-muted">
+              <i class="bi bi-file-earmark-code fs-2 mb-2"></i>
+              <p class="mb-0">Select a configuration to get started.</p>
+            </div>
+
+            <div id="scriptDetailContent" class="d-none">
+              <div id="scriptFormError" class="alert alert-danger d-none" role="alert"></div>
+
+              <div id="scriptViewPane">
+                <details class="script-details">
+                  <summary>Configuration details</summary>
+                  <div class="script-details-body">
+                    <div class="script-details-section">
+                      <div class="script-details-section-title">Overview</div>
+                      <div class="script-details-grid">
+                        <div>
+                          <div class="script-meta-label">Configuration Name</div>
+                          <div class="script-meta-value" id="viewName">-</div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Configuration Type</div>
+                          <div class="script-meta-value" id="viewConfigType">-</div>
+                        </div>
+                        <div class="script-details-span">
+                          <div class="script-meta-label">Description</div>
+                          <div class="script-meta-value" id="viewDescription">-</div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Vendor</div>
+                          <div class="script-meta-value" id="viewVendor">-</div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Applicability</div>
+                          <div class="script-meta-value" id="viewApplicability">-</div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Target model</div>
+                          <div class="script-meta-value" id="viewTargetModel">-</div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Status / Review</div>
+                          <div class="script-details-badges">
+                            <span class="badge" id="viewStatusBadge">-</span>
+                            <span class="badge" id="viewReviewBadge">-</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="script-details-divider"></div>
+                    <div class="script-details-section">
+                      <div class="script-details-section-title">Audit</div>
+                      <div class="script-details-grid script-details-grid--audit">
+                        <div>
+                          <div class="script-meta-label">Created by</div>
+                          <div class="script-meta-value creator-pill creator-pill--detail" id="viewCreator">
+                            <span class="creator-avatar-badge" id="viewCreatorAvatar">?</span>
+                            <span class="creator-pill-name" id="viewCreatorName">-</span>
+                          </div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Last updated</div>
+                          <div class="script-meta-value" id="viewUpdated">-</div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Reviewed by</div>
+                          <div class="script-meta-value" id="viewReviewed">-</div>
+                        </div>
+                        <div>
+                          <div class="script-meta-label">Version</div>
+                          <div class="script-meta-value" id="viewVersion">-</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                <div class="mt-4">
+                  <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+                    <h3 class="h6 mb-0">Configuration</h3>
+                    <div class="text-muted small" id="scriptLineCount">0 lines</div>
+                  </div>
+                  <div class="script-lines mt-2" id="scriptLines"></div>
+                </div>
+
+                <div class="script-comment-panel mt-3 d-none" id="commentPanel">
+                  <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start gap-2">
+                      <div>
+                        <div class="fw-semibold" id="commentPanelTitle">Comments</div>
+                        <div class="small text-muted" id="commentPanelSub"></div>
+                      </div>
+                      <button type="button" class="btn-close" id="commentPanelClose" aria-label="Close"></button>
+                    </div>
+                    <div class="mt-3" id="commentThreadList"></div>
+                    <div class="text-muted small mt-3 d-none" id="commentReadOnly">Comments are read-only for your role.</div>
+                    <form class="mt-3 d-none" id="commentForm">
+                      <input type="hidden" id="commentLineInput">
+                      <input type="hidden" id="commentParentInput">
+                      <div class="d-flex flex-column gap-2">
+                        <div class="small text-muted" id="commentReplyContext"></div>
+                        <textarea class="form-control" rows="2" id="commentMessageInput" placeholder="Leave a note about this line"></textarea>
+                        <div class="d-flex align-items-center gap-2">
+                          <button type="submit" class="btn btn-primary btn-sm">Post</button>
+                          <button type="button" class="btn btn-outline-secondary btn-sm d-none" id="commentReplyResetBtn">Cancel reply</button>
+                        </div>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="deleteScriptModal" tabindex="-1" aria-labelledby="deleteScriptModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="deleteScriptModalLabel">Delete configuration</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-0">Delete <strong id="deleteScriptName">this configuration</strong>? This cannot be undone.</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-danger" id="confirmDeleteScriptBtn">Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="versionsModal" tabindex="-1" aria-labelledby="versionsModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+        <h5 class="modal-title" id="versionsModalLabel">Configuration versions</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row g-3">
+            <div class="col-12 col-lg-5">
+              <div class="list-group" id="versionList"></div>
+            </div>
+            <div class="col-12 col-lg-7">
+              <div class="border rounded-3 p-3 bg-light" id="versionDetailEmpty">
+                Select a version to view the snapshot.
+              </div>
+              <div class="d-none" id="versionDetail">
+                <div class="row g-2 mb-3">
+                  <div class="col-6">
+                    <div class="script-meta-label">Version</div>
+                    <div class="script-meta-value" id="versionNumber">-</div>
+                  </div>
+                  <div class="col-6">
+                    <div class="script-meta-label">Created</div>
+                    <div class="script-meta-value" id="versionCreatedAt">-</div>
+                  </div>
+                  <div class="col-6">
+                    <div class="script-meta-label">Created by</div>
+                    <div class="script-meta-value" id="versionCreatedBy">-</div>
+                  </div>
+                  <div class="col-6">
+                    <div class="script-meta-label">Status</div>
+                    <div class="script-meta-value" id="versionStatus">-</div>
+                  </div>
+                </div>
+                <div class="mb-2 script-meta-label">Configuration</div>
+                <pre class="p-3 border rounded-3 bg-light font-monospace" id="versionCommands"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block code %}
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const canManage = {{ 'true' if can_manage else 'false' }};
+      const canComment = {{ 'true' if current_user.is_authenticated else 'false' }};
+      const configurationsData = {{ configurations|tojson }};
+      const apiBase = "{{ url_for('main.create_configuration') }}";
+      const workspaceBase = "{{ url_for('main.configuration_workspace') }}";
+      const generatorBase = "{{ url_for('main.script_generator') }}";
+      const csrfToken = document.getElementById("csrfToken")?.value;
+
+      const state = {
+        configurations: new Map(),
+        currentId: null,
+        currentDetail: null,
+        commentIndex: null,
+        isListCollapsed: false,
+        replyTo: null,
+        activeThreadId: null,
+        filters: {
+          query: "",
+          configType: "all",
+        },
+      };
+
+      configurationsData.forEach((config) => state.configurations.set(config.id, config));
+
+      const elements = {
+        scriptManagerLayout: document.getElementById("scriptManagerLayout"),
+        scriptListColumn: document.getElementById("scriptListColumn"),
+        scriptDetailColumn: document.getElementById("scriptDetailColumn"),
+        configListRail: document.getElementById("configListRail"),
+        expandConfigListBtn: document.getElementById("expandConfigListBtn"),
+        scriptTableBody: document.getElementById("scriptTableBody"),
+        scriptDetailTitle: document.getElementById("scriptDetailTitle"),
+        scriptDetailSub: document.getElementById("scriptDetailSub"),
+        scriptDetailEmpty: document.getElementById("scriptDetailEmpty"),
+        scriptDetailContent: document.getElementById("scriptDetailContent"),
+        toggleScriptListBtn: document.getElementById("toggleScriptListBtn"),
+        toggleScriptListLabel: document.getElementById("toggleScriptListLabel"),
+        toggleScriptListIcon: document.getElementById("toggleScriptListIcon"),
+        versionsBtn: document.getElementById("versionsBtn"),
+        generatorConfigBtn: document.getElementById("generatorConfigBtn"),
+        workspaceScriptBtn: document.getElementById("workspaceScriptBtn"),
+        deleteScriptBtn: document.getElementById("deleteScriptBtn"),
+        refreshScriptsBtn: document.getElementById("refreshScriptsBtn"),
+        scriptFormError: document.getElementById("scriptFormError"),
+        viewName: document.getElementById("viewName"),
+        viewConfigType: document.getElementById("viewConfigType"),
+        viewDescription: document.getElementById("viewDescription"),
+        viewVendor: document.getElementById("viewVendor"),
+        viewApplicability: document.getElementById("viewApplicability"),
+        viewTargetModel: document.getElementById("viewTargetModel"),
+        viewStatusBadge: document.getElementById("viewStatusBadge"),
+        viewReviewBadge: document.getElementById("viewReviewBadge"),
+        viewVersion: document.getElementById("viewVersion"),
+        viewCreator: document.getElementById("viewCreator"),
+        viewCreatorAvatar: document.getElementById("viewCreatorAvatar"),
+        viewCreatorName: document.getElementById("viewCreatorName"),
+        viewUpdated: document.getElementById("viewUpdated"),
+        viewReviewed: document.getElementById("viewReviewed"),
+        scriptLineCount: document.getElementById("scriptLineCount"),
+        scriptLines: document.getElementById("scriptLines"),
+        commentPanel: document.getElementById("commentPanel"),
+        commentPanelTitle: document.getElementById("commentPanelTitle"),
+        commentPanelSub: document.getElementById("commentPanelSub"),
+        commentPanelClose: document.getElementById("commentPanelClose"),
+        commentThreadList: document.getElementById("commentThreadList"),
+        commentReadOnly: document.getElementById("commentReadOnly"),
+        commentForm: document.getElementById("commentForm"),
+        commentLineInput: document.getElementById("commentLineInput"),
+        commentParentInput: document.getElementById("commentParentInput"),
+        commentMessageInput: document.getElementById("commentMessageInput"),
+        commentReplyContext: document.getElementById("commentReplyContext"),
+        commentReplyResetBtn: document.getElementById("commentReplyResetBtn"),
+        scriptCountLabel: document.getElementById("scriptCountLabel"),
+        configSearchInput: document.getElementById("configSearchInput"),
+        configTypeFilter: document.getElementById("configTypeFilter"),
+        deleteScriptModal: document.getElementById("deleteScriptModal"),
+        deleteScriptName: document.getElementById("deleteScriptName"),
+        confirmDeleteScriptBtn: document.getElementById("confirmDeleteScriptBtn"),
+        versionsModal: document.getElementById("versionsModal"),
+        versionList: document.getElementById("versionList"),
+        versionDetailEmpty: document.getElementById("versionDetailEmpty"),
+        versionDetail: document.getElementById("versionDetail"),
+        versionNumber: document.getElementById("versionNumber"),
+        versionCreatedAt: document.getElementById("versionCreatedAt"),
+        versionCreatedBy: document.getElementById("versionCreatedBy"),
+        versionStatus: document.getElementById("versionStatus"),
+        versionCommands: document.getElementById("versionCommands"),
+      };
+
+      const titleize = (value) => {
+        if (!value) return "Unknown";
+        return value
+          .toString()
+          .replace(/_/g, " ")
+          .replace(/\b\w/g, (char) => char.toUpperCase());
+      };
+
+      const badgeClassForStatus = (value) => {
+        if (value === "enabled") return "text-bg-success";
+        if (value === "paused") return "text-bg-warning";
+        return "text-bg-secondary";
+      };
+
+      const badgeClassForReview = (value) => {
+        if (value === "approved") return "text-bg-success";
+        if (value === "in_review") return "text-bg-info";
+        return "text-bg-secondary";
+      };
+
+      const formatDateTime = (value) => {
+        if (!value) return "-";
+        const parsed = new Date(value);
+        if (Number.isNaN(parsed.getTime())) return value;
+        return parsed.toLocaleString();
+      };
+
+      const placeholderPattern = /\{\{\s*([\w.-]+)\s*\}\}/g;
+      const placeholderToken = (name) => "{" + "{" + name + "}" + "}";
+
+      const appendTextWithPills = (container, text) => {
+        if (!text) {
+          container.textContent = " ";
+          return;
+        }
+        placeholderPattern.lastIndex = 0;
+        let lastIndex = 0;
+        let match;
+        while ((match = placeholderPattern.exec(text)) !== null) {
+          if (match.index > lastIndex) {
+            container.appendChild(
+              document.createTextNode(text.slice(lastIndex, match.index))
+            );
+          }
+          const pill = document.createElement("span");
+          pill.className = "dynamic-pill";
+          pill.textContent = placeholderToken(match[1]);
+          container.appendChild(pill);
+          lastIndex = placeholderPattern.lastIndex;
+        }
+        if (lastIndex < text.length) {
+          container.appendChild(
+            document.createTextNode(text.slice(lastIndex))
+          );
+        }
+      };
+
+      const buildHeaders = () => ({
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken || "",
+      });
+
+      const showModal = (element) => {
+        if (!element) return;
+        if (window.bootstrap && bootstrap.Modal) {
+          bootstrap.Modal.getOrCreateInstance(element).show();
+        } else {
+          element.classList.add("show");
+          element.style.display = "block";
+        }
+      };
+
+      const hideModal = (element) => {
+        if (!element) return;
+        if (window.bootstrap && bootstrap.Modal) {
+          bootstrap.Modal.getOrCreateInstance(element).hide();
+        } else {
+          element.classList.remove("show");
+          element.style.display = "none";
+        }
+      };
+
+      const updateStats = (visibleCount = null) => {
+        const total = state.configurations.size;
+        if (!elements.scriptCountLabel) {
+          return;
+        }
+        if (visibleCount === null) {
+          elements.scriptCountLabel.textContent = `${total} total`;
+          return;
+        }
+        elements.scriptCountLabel.textContent = `${visibleCount} of ${total} shown`;
+      };
+
+      const applyFilters = () => {
+        const query = state.filters.query.trim().toLowerCase();
+        const configType = state.filters.configType;
+        let visible = 0;
+        document.querySelectorAll(".script-row").forEach((row) => {
+          const name = (row.dataset.configName || "").toLowerCase();
+          const rowType = (row.dataset.configType || "full").toLowerCase();
+          const matchesQuery = !query || name.includes(query);
+          const matchesType = configType === "all" || rowType === configType;
+          const isVisible = matchesQuery && matchesType;
+          row.classList.toggle("d-none", !isVisible);
+          if (isVisible) {
+            visible += 1;
+          }
+        });
+        updateStats(visible);
+      };
+
+      const setActiveRow = (scriptId) => {
+        document.querySelectorAll(".script-row").forEach((row) => {
+          const rowId = Number(row.dataset.scriptId);
+          row.classList.toggle("is-active", rowId === scriptId);
+        });
+      };
+
+      const setListCollapsed = (collapsed) => {
+        state.isListCollapsed = collapsed;
+        if (elements.scriptManagerLayout) {
+          elements.scriptManagerLayout.classList.toggle(
+            "is-list-collapsed",
+            collapsed
+          );
+        }
+        if (elements.configListRail) {
+          elements.configListRail.setAttribute("aria-hidden", collapsed ? "false" : "true");
+        }
+        if (elements.toggleScriptListLabel) {
+          elements.toggleScriptListLabel.textContent = collapsed
+            ? "Expand list"
+            : "Compact list";
+        }
+        if (elements.toggleScriptListBtn) {
+          elements.toggleScriptListBtn.title = collapsed
+            ? "Expand configurations list"
+            : "Collapse configurations list to compact rail";
+          elements.toggleScriptListBtn.setAttribute("aria-pressed", collapsed ? "true" : "false");
+        }
+        if (elements.toggleScriptListIcon) {
+          elements.toggleScriptListIcon.className = collapsed
+            ? "bi bi-layout-sidebar"
+            : "bi bi-layout-sidebar-inset";
+        }
+      };
+
+      const setWorkspaceLink = (scriptId) => {
+        if (!elements.workspaceScriptBtn) return;
+        if (!scriptId) {
+          elements.workspaceScriptBtn.classList.add("disabled");
+          elements.workspaceScriptBtn.setAttribute("aria-disabled", "true");
+          elements.workspaceScriptBtn.setAttribute("href", "#");
+          return;
+        }
+        elements.workspaceScriptBtn.classList.remove("disabled");
+        elements.workspaceScriptBtn.setAttribute("aria-disabled", "false");
+        elements.workspaceScriptBtn.setAttribute("href", `${workspaceBase}?config=${scriptId}`);
+      };
+
+      const setGeneratorLink = (configId) => {
+        if (!elements.generatorConfigBtn) return;
+        if (!configId) {
+          elements.generatorConfigBtn.classList.add("disabled");
+          elements.generatorConfigBtn.setAttribute("aria-disabled", "true");
+          elements.generatorConfigBtn.setAttribute("href", "#");
+          return;
+        }
+        elements.generatorConfigBtn.classList.remove("disabled");
+        elements.generatorConfigBtn.setAttribute("aria-disabled", "false");
+        elements.generatorConfigBtn.setAttribute("href", `${generatorBase}?config=${configId}`);
+      };
+
+      const showError = (element, message) => {
+        if (!element) return;
+        element.textContent = message;
+        element.classList.remove("d-none");
+      };
+
+      const clearError = (element) => {
+        if (!element) return;
+        element.textContent = "";
+        element.classList.add("d-none");
+      };
+
+      const buildCommentIndex = (comments) => {
+        const items = (comments && comments.items) || [];
+        const byThread = new Map();
+        const byLine = new Map();
+        const byLineThreadId = new Map();
+        items.forEach((item) => {
+          const line = Number(item.line);
+          if (Number.isNaN(line)) {
+            return;
+          }
+          let threadId = byLineThreadId.get(line);
+          if (!threadId) {
+            threadId = item.thread_id || item.id || `line-${line}`;
+            byLineThreadId.set(line, threadId);
+          }
+          if (!byThread.has(threadId)) {
+            byThread.set(threadId, { threadId, line, comments: [] });
+          }
+          byThread.get(threadId).comments.push(item);
+        });
+        byThread.forEach((thread) => {
+          thread.comments.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+          if (!byLine.has(thread.line)) {
+            byLine.set(thread.line, []);
+          }
+          byLine.get(thread.line).push(thread);
+        });
+        return { byThread, byLine };
+      };
+
+      const createAvatar = (entry, sizeClass) => {
+        const avatar = document.createElement("span");
+        avatar.className = sizeClass;
+        const imageUrl = entry.profile_image_url || entry.profile_image;
+        if (imageUrl) {
+          const img = document.createElement("img");
+          img.src = imageUrl;
+          img.alt = entry.author || "Avatar";
+          avatar.appendChild(img);
+        } else {
+          avatar.textContent = entry.initials || "?";
+        }
+        return avatar;
+      };
+
+      const creatorInitials = (name) => {
+        const normalized = (name || "").toString().trim();
+        if (!normalized || normalized === "-") return "?";
+        const parts = normalized.split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) {
+          return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+        }
+        return normalized.slice(0, 2).toUpperCase();
+      };
+
+      const renderCreatorIdentity = (config) => {
+        if (!elements.viewCreatorAvatar || !elements.viewCreatorName) return;
+        const name = config?.creator || "-";
+        const imageUrl = config?.creator_profile_image_url || config?.creator_profile_image;
+        const initials = config?.creator_initials || creatorInitials(name);
+
+        elements.viewCreatorName.textContent = name;
+        elements.viewCreatorAvatar.innerHTML = "";
+        if (imageUrl && name !== "-") {
+          const img = document.createElement("img");
+          img.src = imageUrl;
+          img.alt = name;
+          elements.viewCreatorAvatar.appendChild(img);
+          return;
+        }
+        elements.viewCreatorAvatar.textContent = initials || "?";
+      };
+
+      const renderCommands = (script) => {
+        if (!elements.scriptLines) return;
+        elements.scriptLines.innerHTML = "";
+        if (!script || !script.commands) {
+          elements.scriptLineCount.textContent = "0 lines";
+          return;
+        }
+        const lines = script.commands.split(/\r?\n/);
+        elements.scriptLineCount.textContent = `${lines.length} lines`;
+        const commentIndex = state.commentIndex;
+        lines.forEach((lineText, index) => {
+          const lineNumber = index + 1;
+          const line = document.createElement("div");
+          line.className = "script-line";
+          line.dataset.line = lineNumber;
+
+          const number = document.createElement("div");
+          number.className = "script-line-number";
+          number.textContent = lineNumber;
+
+          const text = document.createElement("div");
+          text.className = "script-line-text";
+          appendTextWithPills(text, lineText || "");
+
+          const actions = document.createElement("div");
+          actions.className = "script-line-actions";
+
+          const threads = commentIndex?.byLine?.get(lineNumber) || [];
+          threads.forEach((thread) => {
+            const lastComment = thread.comments[thread.comments.length - 1];
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "comment-chip";
+            chip.dataset.threadId = thread.threadId;
+            chip.dataset.line = thread.line;
+
+            const icon = document.createElement("i");
+            icon.className = "bi bi-chat-dots";
+            chip.appendChild(icon);
+            chip.appendChild(createAvatar(lastComment, "comment-avatar"));
+
+            const count = document.createElement("span");
+            count.textContent = thread.comments.length;
+            chip.appendChild(count);
+
+            const preview = document.createElement("div");
+            preview.className = "comment-preview";
+            const previewTitle = document.createElement("div");
+            previewTitle.className = "fw-semibold small";
+            previewTitle.textContent = `${thread.comments.length} comment${thread.comments.length === 1 ? "" : "s"}`;
+            const previewBody = document.createElement("div");
+            previewBody.className = "small text-muted";
+            previewBody.textContent = lastComment.message || "";
+            const previewAction = document.createElement("div");
+            previewAction.className = "small text-primary mt-1";
+            previewAction.textContent = canComment ? "Open thread" : "View thread";
+            preview.appendChild(previewTitle);
+            preview.appendChild(previewBody);
+            preview.appendChild(previewAction);
+            chip.appendChild(preview);
+
+            actions.appendChild(chip);
+          });
+
+          if (canComment) {
+            const addButton = document.createElement("button");
+            addButton.type = "button";
+            addButton.className = "btn btn-sm btn-outline-secondary line-comment-add";
+            addButton.dataset.line = lineNumber;
+            addButton.innerHTML = "<i class=\"bi bi-plus\"></i>";
+            actions.appendChild(addButton);
+          }
+
+          line.appendChild(number);
+          line.appendChild(text);
+          line.appendChild(actions);
+          elements.scriptLines.appendChild(line);
+        });
+      };
+
+      const renderDetail = (config) => {
+        state.currentDetail = config;
+        state.commentIndex = buildCommentIndex(config.comments);
+        elements.scriptDetailTitle.textContent = config.name;
+        elements.scriptDetailSub.textContent = config.description || "No description";
+        elements.viewName.textContent = config.name || "-";
+        elements.viewConfigType.textContent = titleize(config.config_type || "full");
+        elements.viewDescription.textContent = config.description || "-";
+        elements.viewVendor.textContent = titleize(config.vendor || "cisco");
+        elements.viewApplicability.textContent = config.applicability || "-";
+        elements.viewTargetModel.textContent = config.target_model || "-";
+        elements.viewVersion.textContent = config.version || "-";
+        renderCreatorIdentity(config);
+        elements.viewUpdated.textContent = formatDateTime(config.updated_at);
+        const reviewedText = config.reviewed_by ? `${config.reviewed_by} (${formatDateTime(config.reviewed_at)})` : "-";
+        elements.viewReviewed.textContent = reviewedText;
+        elements.viewStatusBadge.className = `badge ${badgeClassForStatus(config.status)}`;
+        elements.viewStatusBadge.textContent = titleize(config.status);
+        elements.viewReviewBadge.className = `badge ${badgeClassForReview(config.review_status)}`;
+        elements.viewReviewBadge.textContent = titleize(config.review_status);
+        renderCommands(config);
+
+        elements.scriptDetailEmpty.classList.add("d-none");
+        elements.scriptDetailContent.classList.remove("d-none");
+        elements.versionsBtn.disabled = false;
+        setWorkspaceLink(config.id);
+        setGeneratorLink(config.id);
+        if (elements.deleteScriptBtn) elements.deleteScriptBtn.disabled = false;
+        setListCollapsed(true);
+      };
+
+      const selectScript = async (scriptId, force = false) => {
+        const numericId = Number(scriptId);
+        if (Number.isNaN(numericId)) return;
+        if (!force && state.currentId === numericId && state.currentDetail) {
+          return;
+        }
+        setActiveRow(numericId);
+        state.currentId = numericId;
+        clearError(elements.scriptFormError);
+        if (elements.commentPanel) elements.commentPanel.classList.add("d-none");
+        try {
+          const response = await fetch(`${apiBase}/${numericId}`);
+          if (!response.ok) {
+            throw new Error("Unable to load configuration.");
+          }
+          const payload = await response.json();
+          renderDetail(payload.configuration);
+        } catch (error) {
+          showError(elements.scriptFormError, "Failed to load configuration details.");
+        }
+      };
+
+      const openCommentPanel = (line, threadId = null) => {
+        if (!elements.commentPanel) return;
+        elements.commentPanel.classList.remove("d-none");
+        elements.commentPanelTitle.textContent = `Line ${line} comments`;
+        elements.commentPanelSub.textContent = threadId ? `Thread ${threadId}` : "New comment";
+        elements.commentLineInput.value = line;
+        elements.commentParentInput.value = "";
+        state.activeThreadId = threadId;
+        state.replyTo = null;
+        elements.commentReplyContext.textContent = "";
+        elements.commentReplyResetBtn.classList.add("d-none");
+        if (canComment) {
+          elements.commentForm.classList.remove("d-none");
+          elements.commentReadOnly.classList.add("d-none");
+        } else {
+          elements.commentForm.classList.add("d-none");
+          elements.commentReadOnly.classList.remove("d-none");
+        }
+        renderCommentThread(threadId);
+      };
+
+      const renderCommentThread = (threadId) => {
+        elements.commentThreadList.innerHTML = "";
+        if (!threadId) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = "No comments yet.";
+          elements.commentThreadList.appendChild(empty);
+          return;
+        }
+        const thread = state.commentIndex?.byThread?.get(threadId);
+        if (!thread) {
+          const missing = document.createElement("div");
+          missing.className = "text-muted small";
+          missing.textContent = "Thread not found.";
+          elements.commentThreadList.appendChild(missing);
+          return;
+        }
+        thread.comments.forEach((comment) => {
+          const entry = document.createElement("div");
+          entry.className = "comment-entry";
+          entry.appendChild(createAvatar(comment, "comment-avatar-lg"));
+
+          const body = document.createElement("div");
+          body.className = "flex-grow-1";
+          const header = document.createElement("div");
+          header.className = "d-flex flex-column flex-sm-row justify-content-between align-items-start gap-2";
+          const name = document.createElement("div");
+          name.className = "fw-semibold";
+          name.textContent = comment.author || "Unknown";
+          const time = document.createElement("div");
+          time.className = "small text-muted";
+          time.textContent = formatDateTime(comment.created_at);
+          header.appendChild(name);
+          header.appendChild(time);
+
+          const message = document.createElement("div");
+          message.className = "small text-muted";
+          message.textContent = comment.message || "";
+
+          body.appendChild(header);
+          body.appendChild(message);
+
+          if (canComment || canManage) {
+            const actions = document.createElement("div");
+            actions.className = "d-flex gap-2 mt-2";
+            if (canComment) {
+              const replyBtn = document.createElement("button");
+              replyBtn.type = "button";
+              replyBtn.className = "btn btn-sm btn-outline-secondary";
+              replyBtn.dataset.commentReply = comment.id;
+              replyBtn.textContent = "Reply";
+              actions.appendChild(replyBtn);
+            }
+            if (canManage) {
+              const deleteBtn = document.createElement("button");
+              deleteBtn.type = "button";
+              deleteBtn.className = "btn btn-sm btn-outline-danger";
+              deleteBtn.dataset.commentDelete = comment.id;
+              deleteBtn.textContent = "Delete";
+              actions.appendChild(deleteBtn);
+            }
+            if (actions.childElementCount > 0) {
+              body.appendChild(actions);
+            }
+          }
+
+          entry.appendChild(body);
+          elements.commentThreadList.appendChild(entry);
+        });
+      };
+
+      const clearDetail = () => {
+        state.currentDetail = null;
+        state.currentId = null;
+        state.commentIndex = null;
+        elements.scriptDetailTitle.textContent = "Select a configuration";
+        elements.scriptDetailSub.textContent = "Select a configuration to get started.";
+        renderCreatorIdentity(null);
+        elements.scriptDetailEmpty.classList.remove("d-none");
+        elements.scriptDetailContent.classList.add("d-none");
+        elements.versionsBtn.disabled = true;
+        setWorkspaceLink(null);
+        setGeneratorLink(null);
+        if (elements.deleteScriptBtn) elements.deleteScriptBtn.disabled = true;
+        if (elements.commentPanel) elements.commentPanel.classList.add("d-none");
+        setActiveRow(null);
+        setListCollapsed(false);
+      };
+
+      if (elements.scriptTableBody) {
+        elements.scriptTableBody.addEventListener("click", (event) => {
+          const row = event.target.closest(".script-row");
+          if (!row) return;
+          selectScript(row.dataset.scriptId);
+        });
+      }
+
+      if (elements.scriptLines) {
+        elements.scriptLines.addEventListener("click", (event) => {
+          const commentChip = event.target.closest(".comment-chip");
+          if (commentChip) {
+            const line = Number(commentChip.dataset.line);
+            const threadId = commentChip.dataset.threadId;
+            openCommentPanel(line, threadId);
+            return;
+          }
+          const addButton = event.target.closest(".line-comment-add");
+          if (addButton) {
+            const line = Number(addButton.dataset.line);
+            const threads = state.commentIndex?.byLine?.get(line) || [];
+            const threadId = threads.length ? threads[0].threadId : null;
+            openCommentPanel(line, threadId);
+          }
+        });
+      }
+
+      if (elements.commentPanelClose) {
+        elements.commentPanelClose.addEventListener("click", () => {
+          elements.commentPanel.classList.add("d-none");
+        });
+      }
+
+      if (elements.commentThreadList) {
+        elements.commentThreadList.addEventListener("click", async (event) => {
+          const replyBtn = event.target.closest("[data-comment-reply]");
+          if (replyBtn) {
+            const commentId = replyBtn.dataset.commentReply;
+            const thread = state.commentIndex?.byThread?.get(state.activeThreadId);
+            const comment = thread?.comments.find((entry) => entry.id === commentId);
+            if (comment) {
+              state.replyTo = comment;
+              elements.commentParentInput.value = comment.id;
+              elements.commentReplyContext.textContent = `Replying to ${comment.author || "comment"}`;
+              elements.commentReplyResetBtn.classList.remove("d-none");
+              elements.commentMessageInput.focus();
+            }
+            return;
+          }
+          const deleteBtn = event.target.closest("[data-comment-delete]");
+          if (deleteBtn) {
+            const commentId = deleteBtn.dataset.commentDelete;
+            if (!state.currentId) return;
+            try {
+              const response = await fetch(`${apiBase}/${state.currentId}/comment/${commentId}/delete`, {
+                method: "POST",
+                headers: buildHeaders(),
+              });
+              if (!response.ok) {
+                throw new Error("Delete failed");
+              }
+              const payload = await response.json();
+              state.currentDetail.comments = payload.comments;
+              state.commentIndex = buildCommentIndex(payload.comments);
+              renderCommands(state.currentDetail);
+              renderCommentThread(state.activeThreadId);
+            } catch (error) {
+              showError(elements.scriptFormError, "Failed to delete comment.");
+            }
+          }
+        });
+      }
+
+      if (elements.commentReplyResetBtn) {
+        elements.commentReplyResetBtn.addEventListener("click", () => {
+          state.replyTo = null;
+          elements.commentParentInput.value = "";
+          elements.commentReplyContext.textContent = "";
+          elements.commentReplyResetBtn.classList.add("d-none");
+        });
+      }
+
+      if (elements.commentForm) {
+        elements.commentForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          if (!state.currentId) return;
+          const message = elements.commentMessageInput.value.trim();
+          if (!message) return;
+          const line = Number(elements.commentLineInput.value);
+          const payload = {
+            message,
+            line,
+          };
+          if (elements.commentParentInput.value) {
+            payload.parent_id = elements.commentParentInput.value;
+          }
+          try {
+            const response = await fetch(`${apiBase}/${state.currentId}/comment`, {
+              method: "POST",
+              headers: buildHeaders(),
+              body: JSON.stringify(payload),
+            });
+            if (!response.ok) {
+              const errorPayload = await response.json();
+              throw new Error(errorPayload.error || "Failed to add comment.");
+            }
+            const data = await response.json();
+            state.currentDetail.comments = data.comments;
+            state.commentIndex = buildCommentIndex(data.comments);
+            renderCommands(state.currentDetail);
+            openCommentPanel(line, data.comment.thread_id);
+            elements.commentMessageInput.value = "";
+          } catch (error) {
+            showError(elements.scriptFormError, error.message || "Failed to add comment.");
+          }
+        });
+      }
+
+      if (elements.refreshScriptsBtn) {
+        elements.refreshScriptsBtn.addEventListener("click", () => {
+          window.location.reload();
+        });
+      }
+
+      if (elements.configSearchInput) {
+        elements.configSearchInput.addEventListener("input", (event) => {
+          state.filters.query = event.target.value || "";
+          applyFilters();
+        });
+      }
+
+      if (elements.configTypeFilter) {
+        elements.configTypeFilter.addEventListener("change", (event) => {
+          state.filters.configType = event.target.value || "all";
+          applyFilters();
+        });
+      }
+
+      if (elements.toggleScriptListBtn) {
+        elements.toggleScriptListBtn.addEventListener("click", () => {
+          setListCollapsed(!state.isListCollapsed);
+        });
+      }
+
+      if (elements.expandConfigListBtn) {
+        elements.expandConfigListBtn.addEventListener("click", () => {
+          setListCollapsed(false);
+        });
+      }
+
+      if (elements.deleteScriptBtn) {
+        elements.deleteScriptBtn.addEventListener("click", () => {
+          if (!state.currentDetail) return;
+          elements.deleteScriptName.textContent = state.currentDetail.name || "this configuration";
+          showModal(elements.deleteScriptModal);
+        });
+      }
+
+      if (elements.confirmDeleteScriptBtn) {
+        elements.confirmDeleteScriptBtn.addEventListener("click", async () => {
+          if (!state.currentDetail) return;
+          try {
+            const response = await fetch(`${apiBase}/${state.currentDetail.id}/delete`, {
+              method: "POST",
+              headers: buildHeaders(),
+            });
+            if (!response.ok) {
+              throw new Error("Failed to delete configuration.");
+            }
+            state.configurations.delete(state.currentDetail.id);
+            const row = document.querySelector(`.script-row[data-script-id="${state.currentDetail.id}"]`);
+          if (row) row.remove();
+          hideModal(elements.deleteScriptModal);
+          clearDetail();
+          applyFilters();
+        } catch (error) {
+          showError(elements.scriptFormError, error.message);
+        }
+      });
+      }
+
+      if (elements.versionsBtn) {
+        elements.versionsBtn.addEventListener("click", () => {
+          if (!state.currentDetail) return;
+          elements.versionList.innerHTML = "";
+          elements.versionDetailEmpty.classList.remove("d-none");
+          elements.versionDetail.classList.add("d-none");
+          const versions = state.currentDetail.versions || [];
+          if (!versions.length) {
+            const empty = document.createElement("div");
+            empty.className = "text-muted small";
+            empty.textContent = "No versions yet.";
+            elements.versionList.appendChild(empty);
+          } else {
+            versions.forEach((version) => {
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = "list-group-item list-group-item-action";
+              button.dataset.versionId = version.id;
+              button.textContent = `v${version.version} - ${formatDateTime(version.created_at)}`;
+              elements.versionList.appendChild(button);
+            });
+          }
+          showModal(elements.versionsModal);
+        });
+      }
+
+      if (elements.versionList) {
+        elements.versionList.addEventListener("click", async (event) => {
+          const button = event.target.closest("[data-version-id]");
+          if (!button || !state.currentDetail) return;
+          const versionId = button.dataset.versionId;
+          document.querySelectorAll("#versionList .list-group-item").forEach((item) => {
+            item.classList.toggle("active", item === button);
+          });
+          try {
+            const response = await fetch(`${apiBase}/${state.currentDetail.id}/versions/${versionId}`);
+            if (!response.ok) {
+              throw new Error("Failed to load version.");
+            }
+            const payload = await response.json();
+            const version = payload.version;
+            elements.versionDetailEmpty.classList.add("d-none");
+            elements.versionDetail.classList.remove("d-none");
+            elements.versionNumber.textContent = version.version;
+            elements.versionCreatedAt.textContent = formatDateTime(version.created_at);
+            elements.versionCreatedBy.textContent = version.created_by || "-";
+            elements.versionStatus.textContent = titleize(version.status);
+            elements.versionCommands.textContent = version.commands || "";
+          } catch (error) {
+            showError(elements.scriptFormError, error.message);
+          }
+        });
+      }
+
+      const initialScriptId = new URLSearchParams(window.location.search).get("config");
+      if (initialScriptId && state.configurations.has(Number(initialScriptId))) {
+        selectScript(initialScriptId);
+      } else {
+        clearDetail();
+      }
+
+      applyFilters();
+    })();
+  </script>
+{% endblock %}

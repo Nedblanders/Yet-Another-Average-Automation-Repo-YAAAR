@@ -1,0 +1,672 @@
+﻿{% extends 'base.html' %}
+{% block title %}Device Manager{% endblock %}
+
+{% block main %}
+  <div class="container">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">Device Manager</h1>
+        <p class="text-muted mb-0">Manage devices and check connectivity.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-secondary" data-bs-toggle="modal" data-bs-target="#devieAddModal" data-bs-whatever="@mdo">Add Device</button>
+      </div>
+    </div>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }} py-2" role="alert">
+            {{ message }}
+          </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    {% include 'device_modal.html' %}
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+          <h2 class="h5 mb-0">Device Overview</h2>
+          <div class="text-muted small">Snapshot based on current device status.</div>
+        </div>
+        <div class="row g-3">
+          <div class="col-12 col-md-6 col-xl-3">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="d-flex justify-content-between align-items-start">
+                <div>
+                  <div class="text-uppercase text-muted small">Total devices</div>
+                  <div class="fs-4 fw-semibold">{{ device_stats.total }}</div>
+                  <div class="small text-muted">SNMPv2: {{ device_stats.snmpv2 }} | SNMPv3: {{ device_stats.snmpv3 }}</div>
+                </div>
+                <i class="bi bi-hdd-network fs-3 text-muted"></i>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="d-flex justify-content-between align-items-start">
+                <div>
+                  <div class="text-uppercase text-muted small">Online</div>
+                  <div class="fs-4 fw-semibold text-success">{{ device_stats.online }}</div>
+                  <div class="small text-muted">Active devices</div>
+                </div>
+                <i class="bi bi-wifi fs-3 text-success"></i>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="d-flex justify-content-between align-items-start">
+                <div>
+                  <div class="text-uppercase text-muted small">Offline</div>
+                  <div class="fs-4 fw-semibold text-danger">{{ device_stats.offline }}</div>
+                  <div class="small text-muted">Requires attention</div>
+                </div>
+                <i class="bi bi-wifi-off fs-3 text-danger"></i>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="d-flex justify-content-between align-items-start">
+                <div>
+                  <div class="text-uppercase text-muted small">Needs review</div>
+                  <div class="fs-4 fw-semibold text-warning">{{ device_stats.attention }}</div>
+                  <div class="small text-muted">Warning, maintenance, unknown</div>
+                </div>
+                <i class="bi bi-exclamation-triangle fs-3 text-warning"></i>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {% if devices %}
+      <div class="card shadow-sm">
+        <div class="card-body">
+          <ul class="nav nav-tabs mb-3" id="deviceViewTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+              <button class="nav-link active" type="button" data-device-view="all">
+                All Devices
+                <span class="badge text-bg-secondary ms-1">{{ device_stats.total }}</span>
+              </button>
+            </li>
+            <li class="nav-item" role="presentation">
+              <button class="nav-link" type="button" data-device-view="managed">
+                Managed Devices
+                <span class="badge text-bg-secondary ms-1">{{ device_stats.managed }}</span>
+              </button>
+            </li>
+            <li class="nav-item" role="presentation">
+              <button class="nav-link" type="button" data-device-view="waiting">
+                Waiting onboarding
+                <span class="badge text-bg-secondary ms-1">{{ device_stats.waiting_onboarding }}</span>
+              </button>
+            </li>
+          </ul>
+          <div class="row g-2 align-items-end mb-3">
+            <div class="col-12 col-lg-5">
+              <label class="form-label mb-1" for="deviceSearchInput">Search devices</label>
+              <input
+                id="deviceSearchInput"
+                type="search"
+                class="form-control"
+                placeholder="Search any table data (hostname, IP, make, model, site, alerts, etc.)"
+                autocomplete="off"
+              >
+            </div>
+            <div class="col-6 col-lg-2">
+              <label class="form-label mb-1" for="deviceSiteFilter">Site</label>
+              <select id="deviceSiteFilter" class="form-select">
+                <option value="">All sites</option>
+              </select>
+            </div>
+            <div class="col-6 col-lg-2">
+              <label class="form-label mb-1" for="devicePageSize">Rows</label>
+              <select id="devicePageSize" class="form-select">
+                <option value="10" selected>10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </div>
+            <div class="col-12 col-lg-3 text-lg-end">
+              <div class="small text-muted" id="deviceTableSummary">Showing 0 devices</div>
+            </div>
+          </div>
+          <div class="table-responsive-lg">
+            <table class="table table-striped table-hover align-middle device-manager-table">
+              <thead class="table-dark">
+                <tr>
+                  <th scope="col">Hostname</th>
+                  <th scope="col">IP Address</th>
+                  <th scope="col">Make</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Site</th>
+                  <th scope="col" class="text-nowrap" style="width: 1%;">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for device in devices %}
+                  {% set summary = device_summaries.get(device.id) if device_summaries else None %}
+                  {% set status = device.status or 'Unknown' %}
+                  {% set search_alerts = summary.alerts|join(' ') if summary and summary.alerts else '' %}
+                  <tr
+                    data-device-row
+                    data-row-key="device-{{ device.id }}"
+                    data-site="{{ (device.site.name if device.site else 'Unassigned')|lower }}"
+                    data-site-label="{{ device.site.name if device.site else 'Unassigned' }}"
+                    data-enrollment-source="{{ device.normalized_enrollment_source }}"
+                    data-enrollment-complete="{{ 'true' if device.enrollment_completed else 'false' }}"
+                    data-search="{{ device.hostname or '' }} {{ device.ip_address or '' }} {{ device.manufacturer or '' }} {{ device.model or '' }} {{ device.site.name if device.site else '' }} {{ status }} {{ device.serial_number or '' }} {{ device.firmware_version or '' }} {{ summary.uptime if summary else '' }} {{ summary.average_latency_ms if summary and summary.average_latency_ms is not none else '' }} {{ summary.alive_source if summary else '' }} {{ summary.last_seen if summary else '' }} {{ summary.recent_ping_failures if summary else '' }} {{ summary.interface_total if summary else '' }} {{ summary.interface_states.up if summary else '' }} {{ summary.interface_states.down if summary else '' }} {{ summary.interface_states.admin_down if summary else '' }} {{ summary.interface_states.testing if summary else '' }} {{ summary.interface_states.dormant if summary else '' }} {{ summary.interface_states.unknown if summary else '' }} {{ search_alerts }} {{ device.normalized_enrollment_source }} {{ 'pending enrollment' if not device.enrollment_completed else 'enrollment complete' }}"
+                    aria-expanded="false"
+                    style="cursor: pointer;"
+                  >
+                    <td>
+                      <div class="d-flex align-items-center gap-1 fw-semibold">
+                        {% if summary and summary.ping_online is sameas true %}
+                          <i class="bi bi-check-circle-fill text-success device-ping-status-icon" aria-label="Online" title="Online (latest ping success)"></i>
+                        {% elif summary and summary.ping_online is sameas false %}
+                          <i class="bi bi-x-circle-fill text-danger device-ping-status-icon" aria-label="Offline" title="Offline (latest ping failed)"></i>
+                        {% else %}
+                          <i class="bi bi-dash-circle-fill text-muted device-ping-status-icon" aria-label="Unknown" title="No recent ping result"></i>
+                        {% endif %}
+                        <a href="{{ url_for('main.device_detail', device_id=device.id) }}" class="text-decoration-none">
+                          {{ device.hostname }}
+                        </a>
+                      </div>
+                    </td>
+                    <td>{{ device.ip_address }}</td>
+                    <td>{{ device.manufacturer or '-' }}</td>
+                    <td>{{ device.model or '-' }}</td>
+                    <td>{{ device.site.name if device.site else '-' }}</td>
+                    <td class="text-nowrap" style="width: 1%;">
+                      <div class="dropdown">
+                        <button
+                          class="btn btn-sm btn-outline-secondary dropdown-toggle"
+                          type="button"
+                          data-bs-toggle="dropdown"
+                          data-device-actions-toggle
+                          aria-expanded="false"
+                        >
+                          Actions
+                        </button>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                          <li>
+                            <form method="post" action="{{ url_for('main.ping_device', device_id=device.id) }}" class="m-0">
+                              {{ device_form.csrf_token }}
+                              <button class="dropdown-item" type="submit">Check</button>
+                            </form>
+                          </li>
+                          {% if device.alive_check_method in ['snmpv2', 'snmpv3'] %}
+                            {% if device.snmp_secret_id or device.snmp_community_encrypted %}
+                              <li>
+                                <form
+                                  method="post"
+                                  action="{{ url_for('main.relearn_device' if device.id in learned_device_ids else 'main.learn_device', device_id=device.id) }}"
+                                  class="m-0"
+                                >
+                                  {{ device_form.csrf_token }}
+                                  <button class="dropdown-item" type="submit">
+                                    {{ 'Re-learn' if device.id in learned_device_ids else 'Learn' }}
+                                  </button>
+                                </form>
+                              </li>
+                            {% endif %}
+                            <li>
+                              <a class="dropdown-item" href="{{ url_for('main.snmp_data', device_id=device.id) }}">SNMP Data</a>
+                            </li>
+                          {% endif %}
+                          {% if device.normalized_enrollment_source == 'ipam' and not device.enrollment_completed %}
+                            <li>
+                              <a class="dropdown-item" href="{{ url_for('main.complete_ipam_enrollment', device_id=device.id) }}">Complete enrollment</a>
+                            </li>
+                          {% endif %}
+                          <li>
+                            <a class="dropdown-item" href="{{ url_for('main.edit_device', device_id=device.id) }}">Edit</a>
+                          </li>
+                          <li><hr class="dropdown-divider"></li>
+                          <li>
+                            <button
+                              class="dropdown-item text-danger"
+                              type="button"
+                              data-bs-toggle="modal"
+                              data-bs-target="#deleteDeviceModal"
+                              data-delete-url="{{ url_for('main.delete_device', device_id=device.id) }}"
+                              data-device-name="{{ device.hostname }}"
+                            >
+                              Delete
+                            </button>
+                          </li>
+                        </ul>
+                      </div>
+                    </td>
+                  </tr>
+                  <tr
+                    class="d-none bg-light"
+                    data-detail-row
+                    data-row-key="device-{{ device.id }}"
+                  >
+                    <td colspan="6" class="py-3">
+                      <div class="border rounded p-3 bg-white">
+                        <div class="small text-uppercase text-muted mb-2">Device summary</div>
+                        <div class="row g-2 small">
+                          <div class="col-12 col-md-4"><span class="text-muted">Status:</span> {{ status }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Alive source:</span> {{ summary.alive_source if summary else '-' }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Uptime:</span> {{ summary.uptime if summary and summary.uptime else 'No data' }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Enrollment source:</span> {{ device.normalized_enrollment_source|upper }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Enrollment state:</span> {{ 'Completed' if device.enrollment_completed else 'Pending' }}</div>
+                          <div class="col-12 col-md-4">
+                            <span class="text-muted">Average latency:</span>
+                            {% if summary and summary.average_latency_ms is not none %}
+                              {{ summary.average_latency_ms }} ms
+                            {% else %}
+                              No data
+                            {% endif %}
+                          </div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Last seen:</span> {{ summary.last_seen if summary else '-' }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Alerts:</span> {{ summary.alerts_count if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Recent ping failures:</span> {{ summary.recent_ping_failures if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Interfaces total:</span> {{ summary.interface_total if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Interfaces up:</span> {{ summary.interface_states.up if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Interfaces down:</span> {{ summary.interface_states.down if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Interfaces admin down:</span> {{ summary.interface_states.admin_down if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Interfaces testing:</span> {{ summary.interface_states.testing if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Interfaces dormant:</span> {{ summary.interface_states.dormant if summary else 0 }}</div>
+                          <div class="col-12 col-md-4"><span class="text-muted">Interfaces unknown:</span> {{ summary.interface_states.unknown if summary else 0 }}</div>
+                        </div>
+                        {% if summary and summary.alerts %}
+                          <hr class="my-2">
+                          <div class="small text-muted mb-1">Alert details</div>
+                          <div class="small">
+                            {% for alert in summary.alerts %}
+                              <div>{{ alert }}</div>
+                            {% endfor %}
+                          </div>
+                        {% endif %}
+                      </div>
+                    </td>
+                  </tr>
+                {% endfor %}
+                <tr id="deviceTableNoResults" class="d-none">
+                  <td colspan="6" class="text-center text-muted py-4">No matching devices found.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mt-3">
+            <div class="small text-muted" id="deviceTablePageInfo"></div>
+            <nav aria-label="Device table pagination">
+              <ul class="pagination pagination-sm mb-0" id="deviceTablePagination"></ul>
+            </nav>
+          </div>
+        </div>
+      </div>
+    {% else %}
+      <p class="text-muted">No devices found.</p>
+    {% endif %}
+
+    <div class="modal fade" id="deleteDeviceModal" tabindex="-1" aria-labelledby="deleteDeviceModalLabel" aria-hidden="true">
+      <div class="modal-dialog">
+        <form method="post" class="modal-content">
+          {{ device_form.csrf_token }}
+          <div class="modal-header">
+            <h5 class="modal-title" id="deleteDeviceModalLabel">Delete device</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body">
+            <p class="mb-0">Delete <strong data-device-name>this device</strong>? This action cannot be undone.</p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-warning">Delete device</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <style nonce="{{ csp_nonce }}">
+    .device-manager-table {
+      overflow: visible;
+    }
+    tr[data-device-row] .device-ping-status-icon {
+      display: inline-block;
+      width: 0.95rem;
+      min-width: 0.95rem;
+      margin-right: 0.15rem;
+    }
+    tr[data-device-row].device-row-expanded > td {
+      background-color: rgba(var(--bs-secondary-rgb), 0.08);
+    }
+  </style>
+
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const deleteModal = document.getElementById("deleteDeviceModal");
+      if (deleteModal) {
+        const nameTarget = deleteModal.querySelector("[data-device-name]");
+        const form = deleteModal.querySelector("form");
+
+        deleteModal.addEventListener("show.bs.modal", (event) => {
+          const trigger = event.relatedTarget;
+          if (!trigger) return;
+          const deleteUrl = trigger.getAttribute("data-delete-url");
+          const deviceName = trigger.getAttribute("data-device-name");
+          if (deleteUrl) {
+            form.setAttribute("action", deleteUrl);
+          }
+          if (nameTarget) {
+            nameTarget.textContent = deviceName || "this device";
+          }
+        });
+      }
+
+      const tableRows = Array.from(document.querySelectorAll("tr[data-device-row]"));
+      const detailRows = Array.from(document.querySelectorAll("tr[data-detail-row]"));
+      const searchInput = document.getElementById("deviceSearchInput");
+      const siteFilterSelect = document.getElementById("deviceSiteFilter");
+      const pageSizeSelect = document.getElementById("devicePageSize");
+      const summaryTarget = document.getElementById("deviceTableSummary");
+      const pageInfoTarget = document.getElementById("deviceTablePageInfo");
+      const paginationTarget = document.getElementById("deviceTablePagination");
+      const noResultsRow = document.getElementById("deviceTableNoResults");
+      const viewTabButtons = Array.from(
+        document.querySelectorAll("[data-device-view]")
+      );
+
+      if (
+        tableRows.length &&
+        searchInput &&
+        siteFilterSelect &&
+        pageSizeSelect &&
+        summaryTarget &&
+        pageInfoTarget &&
+        paginationTarget &&
+        noResultsRow
+      ) {
+        let filteredRows = [...tableRows];
+        const initialView = new URLSearchParams(window.location.search).get("view");
+        let activeView = "all";
+        if (initialView === "managed") {
+          activeView = "managed";
+        } else if (initialView === "waiting" || initialView === "ipam") {
+          activeView = "waiting";
+        }
+        const tableResponsiveContainer = document.querySelector(".table-responsive, .table-responsive-lg");
+        const detailRowByKey = new Map();
+        detailRows.forEach((row) => {
+          const key = row.getAttribute("data-row-key");
+          if (!key) return;
+          detailRowByKey.set(key, row);
+        });
+        const expandedRowKeys = new Set();
+        let currentPage = 1;
+        const maxPageButtons = 5;
+
+        const getPageSize = () => {
+          const parsed = Number.parseInt(pageSizeSelect.value, 10);
+          return Number.isFinite(parsed) && parsed > 0 ? parsed : 10;
+        };
+
+        const hideAllDetailRows = () => {
+          detailRows.forEach((row) => row.classList.add("d-none"));
+        };
+
+        const uniqueSites = Array.from(
+          new Set(
+            tableRows
+              .map((row) => (row.getAttribute("data-site-label") || "").trim())
+              .filter((value) => value)
+          )
+        ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+
+        uniqueSites.forEach((siteName) => {
+          const option = document.createElement("option");
+          option.value = siteName.toLowerCase();
+          option.textContent = siteName;
+          siteFilterSelect.appendChild(option);
+        });
+
+        const isInteractiveClick = (target) =>
+          Boolean(
+            target.closest(
+              "a, button, input, select, textarea, label, .dropdown-menu, .modal, form, [role='button']"
+            )
+          );
+
+        const setActionsDropdownDirection = (toggle) => {
+          const dropdown = toggle.closest(".dropdown");
+          if (!dropdown) return;
+          const rect = toggle.getBoundingClientRect();
+          const containerRect = tableResponsiveContainer
+            ? tableResponsiveContainer.getBoundingClientRect()
+            : null;
+          const spaceBelow = containerRect
+            ? containerRect.bottom - rect.bottom
+            : window.innerHeight - rect.bottom;
+          const spaceAbove = containerRect ? rect.top - containerRect.top : rect.top;
+          const shouldDropUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+          dropdown.classList.toggle("dropup", shouldDropUp);
+        };
+
+        const setRowExpandedState = (row, expanded) => {
+          row.classList.toggle("device-row-expanded", expanded);
+          row.setAttribute("aria-expanded", expanded ? "true" : "false");
+        };
+
+        tableRows.forEach((row) => {
+          row.addEventListener("click", (event) => {
+            if (isInteractiveClick(event.target)) return;
+            const key = row.getAttribute("data-row-key");
+            if (!key) return;
+            event.preventDefault();
+            if (expandedRowKeys.has(key)) {
+              expandedRowKeys.delete(key);
+            } else {
+              expandedRowKeys.add(key);
+            }
+            renderTable();
+          });
+        });
+
+        const createPageButton = (label, page, disabled = false, active = false) => {
+          const item = document.createElement("li");
+          item.className = `page-item${disabled ? " disabled" : ""}${active ? " active" : ""}`;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "page-link";
+          button.textContent = label;
+          button.disabled = disabled;
+          button.addEventListener("click", () => {
+            if (disabled || page === currentPage) return;
+            currentPage = page;
+            renderTable();
+          });
+          item.appendChild(button);
+          return item;
+        };
+
+        const renderPagination = (totalPages) => {
+          paginationTarget.innerHTML = "";
+          if (totalPages <= 1) return;
+
+          paginationTarget.appendChild(
+            createPageButton("Previous", Math.max(1, currentPage - 1), currentPage === 1)
+          );
+
+          let startPage = Math.max(1, currentPage - Math.floor(maxPageButtons / 2));
+          let endPage = Math.min(totalPages, startPage + maxPageButtons - 1);
+          startPage = Math.max(1, endPage - maxPageButtons + 1);
+
+          for (let page = startPage; page <= endPage; page += 1) {
+            paginationTarget.appendChild(
+              createPageButton(String(page), page, false, page === currentPage)
+            );
+          }
+
+          paginationTarget.appendChild(
+            createPageButton("Next", Math.min(totalPages, currentPage + 1), currentPage === totalPages)
+          );
+        };
+
+        const updateSummary = (visibleCount, totalCount, start, end, totalPages) => {
+          let scope = "";
+          if (activeView === "managed") scope = "managed ";
+          if (activeView === "waiting") scope = "waiting onboarding ";
+          summaryTarget.textContent = `${visibleCount} matching ${scope}device${visibleCount === 1 ? "" : "s"}`;
+          if (!visibleCount) {
+            pageInfoTarget.textContent = "Showing 0 of 0";
+            return;
+          }
+          pageInfoTarget.textContent = `Showing ${start}-${end} of ${totalCount} (Page ${currentPage} of ${totalPages})`;
+        };
+
+        const syncActiveViewUi = () => {
+          viewTabButtons.forEach((button) => {
+            const view = button.getAttribute("data-device-view") || "all";
+            button.classList.toggle("active", view === activeView);
+            button.setAttribute(
+              "aria-selected",
+              view === activeView ? "true" : "false"
+            );
+          });
+          const nextUrl = new URL(window.location.href);
+          if (activeView === "managed") {
+            nextUrl.searchParams.set("view", "managed");
+          } else if (activeView === "waiting") {
+            nextUrl.searchParams.set("view", "waiting");
+          } else {
+            nextUrl.searchParams.delete("view");
+          }
+          window.history.replaceState({}, "", nextUrl.toString());
+        };
+
+        const renderTable = () => {
+          hideAllDetailRows();
+          const pageSize = getPageSize();
+          const totalCount = filteredRows.length;
+          const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+          currentPage = Math.min(Math.max(1, currentPage), totalPages);
+          const startIndex = (currentPage - 1) * pageSize;
+          const endIndex = startIndex + pageSize;
+          const visibleRows = filteredRows.slice(startIndex, endIndex);
+
+          tableRows.forEach((row) => {
+            row.classList.add("d-none");
+            setRowExpandedState(row, false);
+          });
+          visibleRows.forEach((row) => row.classList.remove("d-none"));
+          visibleRows.forEach((row) => {
+            const key = row.getAttribute("data-row-key");
+            if (!key) return;
+            const isExpanded = expandedRowKeys.has(key);
+            setRowExpandedState(row, isExpanded);
+            if (!isExpanded) return;
+            const detailRow = detailRowByKey.get(key);
+            if (detailRow) {
+              detailRow.classList.remove("d-none");
+            }
+          });
+          noResultsRow.classList.toggle("d-none", totalCount !== 0);
+
+          const startDisplay = totalCount ? startIndex + 1 : 0;
+          const endDisplay = totalCount ? Math.min(totalCount, endIndex) : 0;
+          updateSummary(totalCount, totalCount, startDisplay, endDisplay, totalPages);
+          renderPagination(totalPages);
+        };
+
+        const applyFilters = () => {
+          const query = (searchInput.value || "").trim().toLowerCase();
+          const selectedSite = (siteFilterSelect.value || "").trim().toLowerCase();
+          filteredRows = tableRows.filter((row) => {
+            const haystack = (row.getAttribute("data-search") || row.textContent || "").toLowerCase();
+            const rowSite = (row.getAttribute("data-site") || "").trim().toLowerCase();
+            const enrollmentSource = (row.getAttribute("data-enrollment-source") || "manual").trim().toLowerCase();
+            const enrollmentComplete = (row.getAttribute("data-enrollment-complete") || "true").trim().toLowerCase() === "true";
+            const matchesSearch = !query || haystack.includes(query);
+            const matchesSite = !selectedSite || rowSite === selectedSite;
+            const waitingOnboarding = enrollmentSource === "ipam" && !enrollmentComplete;
+            const matchesView =
+              activeView === "waiting"
+                ? waitingOnboarding
+                : activeView === "managed"
+                ? !waitingOnboarding
+                : true;
+            return matchesSearch && matchesSite && matchesView;
+          });
+          currentPage = 1;
+          renderTable();
+        };
+
+        if (viewTabButtons.length) {
+          viewTabButtons.forEach((button) => {
+            button.addEventListener("click", () => {
+              const nextView = button.getAttribute("data-device-view") || "all";
+              if (nextView === activeView) return;
+              if (nextView === "managed") {
+                activeView = "managed";
+              } else if (nextView === "waiting") {
+                activeView = "waiting";
+              } else {
+                activeView = "all";
+              }
+              syncActiveViewUi();
+              applyFilters();
+            });
+          });
+          syncActiveViewUi();
+        }
+
+        searchInput.addEventListener("input", applyFilters);
+        siteFilterSelect.addEventListener("change", applyFilters);
+        pageSizeSelect.addEventListener("change", () => {
+          currentPage = 1;
+          renderTable();
+        });
+        if (tableResponsiveContainer) {
+          tableResponsiveContainer.addEventListener("mousedown", (event) => {
+            const toggle = event.target.closest("[data-device-actions-toggle]");
+            if (!toggle) return;
+            setActionsDropdownDirection(toggle);
+          });
+          tableResponsiveContainer.addEventListener("show.bs.dropdown", (event) => {
+            const dropdown = event.target;
+            if (!(dropdown instanceof HTMLElement)) return;
+            const toggle = dropdown.querySelector("[data-device-actions-toggle]");
+            if (!toggle) return;
+            setActionsDropdownDirection(toggle);
+          });
+        }
+
+        applyFilters();
+      }
+
+      if (window.io) {
+        const socket = io();
+        const reloadKey = "deviceManagerReload";
+        const minReloadMs = 5000;
+        const scheduleReload = () => {
+          const lastReload = Number(sessionStorage.getItem(reloadKey) || 0);
+          const now = Date.now();
+          if (now - lastReload < minReloadMs) {
+            return;
+          }
+          sessionStorage.setItem(reloadKey, String(now));
+          window.location.reload();
+        };
+        socket.on("device_update", () => {
+          if (document.hidden) {
+            return;
+          }
+          scheduleReload();
+        });
+      }
+    })();
+  </script>
+{% endblock %}
+

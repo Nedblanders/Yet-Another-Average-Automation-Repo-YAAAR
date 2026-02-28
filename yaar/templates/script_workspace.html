@@ -1,0 +1,1089 @@
+{% extends 'base.html' %}
+{% block title %}Script Workspace{% endblock %}
+
+{% block head %}
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/diff2html/bundles/css/diff2html.min.css">
+{% endblock %}
+
+{% block main %}
+  <div class="container script-workspace-page">
+    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">Script Workspace</h1>
+        <p class="text-muted mb-0" id="workspaceSub">Select a script to edit or create a new one.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.script_manager') }}">Back to manager</a>
+        {% if can_manage %}
+          <a class="btn btn-primary" href="{{ url_for('main.script_workspace') }}?new=1">New script</a>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="alert d-none" id="workspaceAlert" role="alert"></div>
+
+    <div class="card shadow-sm">
+      <div class="card-body">
+        <div id="workspaceEmpty" class="text-muted">
+          Select a script from Script Manager to start editing.
+        </div>
+
+        <form id="workspaceForm" class="d-none">
+          <details class="border rounded-3 p-3">
+            <summary class="fw-semibold">Script details</summary>
+            <div class="row g-3 mt-3">
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editCategory">Script Type</label>
+                <input type="text" class="form-control" id="editCategory" placeholder="Operations">
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editName">Script Name</label>
+                <input type="text" class="form-control" id="editName" required>
+              </div>
+              <div class="col-12">
+                <label class="form-label" for="editDescription">Script Description</label>
+                <input type="text" class="form-control" id="editDescription" placeholder="Short summary">
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editStatus">Status</label>
+                <select class="form-select" id="editStatus">
+                  {% for status in script_statuses %}
+                    <option value="{{ status }}">{{ status|replace('_', ' ')|title }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editReviewStatus">Review Status</label>
+                <select class="form-select" id="editReviewStatus">
+                  {% for status in review_statuses %}
+                    <option value="{{ status }}">{{ status|replace('_', ' ')|title }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </details>
+
+          <div class="mt-4">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+              <div>
+                <label class="form-label mb-0">Commands</label>
+                <div class="text-muted small">Edit line-by-line or in bulk.</div>
+              </div>
+              <div class="btn-group btn-group-sm" role="group" aria-label="Editor mode">
+                <button type="button" class="btn btn-outline-secondary active" id="lineModeBtn">Line editor</button>
+                <button type="button" class="btn btn-outline-secondary" id="bulkModeBtn">Bulk editor</button>
+              </div>
+            </div>
+
+            <div id="lineEditor" class="mt-3">
+              <div class="d-flex flex-column flex-sm-row justify-content-between align-items-start align-items-sm-center gap-2 mb-2">
+                <div class="text-muted small" id="lineCountLabel">0 lines</div>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="addLineBtn">
+                  <i class="bi bi-plus"></i> Add line
+                </button>
+              </div>
+              <div class="script-lines editor-lines" id="lineEditorList"></div>
+            </div>
+
+            <div id="bulkEditor" class="mt-3 d-none">
+              <textarea class="form-control font-monospace" rows="14" id="editCommands" placeholder="show run" required></textarea>
+              <div class="form-text">Bulk edit mode updates the full script body.</div>
+            </div>
+          </div>
+
+          <div class="mt-4">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+              <div>
+                <h3 class="h6 mb-0">Dynamic values</h3>
+                <div class="text-muted small">Use {{ "{{variable}}" }} placeholders for per-device values.</div>
+              </div>
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="addDynamicValueBtn">
+                Add value
+              </button>
+            </div>
+            <div class="dynamic-values-list mt-3" id="dynamicValuesList"></div>
+          </div>
+
+          <div class="card mt-4">
+            <div class="card-body">
+              <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+                <div>
+                  <h3 class="h6 mb-0">Preview with sample values</h3>
+                  <div class="text-muted small">Preview how dynamic values render in the script.</div>
+                </div>
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" id="previewToggle">
+                  <label class="form-check-label" for="previewToggle">Show preview</label>
+                </div>
+              </div>
+              <div class="text-muted small mt-2 d-none" id="previewEmpty">Add sample values to preview them.</div>
+              <div class="mt-3 d-none" id="previewPane">
+                <div class="script-lines" id="previewLines"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mt-4">
+            <div class="card-body">
+              <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+                <div>
+                  <h3 class="h6 mb-0">Compare configuration</h3>
+                  <div class="text-muted small">Compare a previous version to your current edits.</div>
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                  <select class="form-select form-select-sm" id="compareVersionSelect">
+                    <option value="">Select a version</option>
+                  </select>
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="compareBtn">Compare</button>
+                </div>
+              </div>
+              <div class="text-muted small" id="compareEmpty">Select a version to compare.</div>
+              <div class="compare-diff d-none" id="compareDiff"></div>
+            </div>
+          </div>
+
+          <div class="mt-3 d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-primary" id="saveScriptBtn">Save changes</button>
+            <button type="button" class="btn btn-outline-secondary" id="resetScriptBtn">Reset changes</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block code %}
+  <script src="https://cdn.jsdelivr.net/npm/diff@5.1.0/dist/diff.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/diff2html/bundles/js/diff2html.min.js"></script>
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const canManage = {{ 'true' if can_manage else 'false' }};
+      const apiBase = "{{ url_for('main.create_script') }}";
+      const workspaceBase = "{{ url_for('main.script_workspace') }}";
+      const csrfToken = document.getElementById("csrfToken")?.value;
+      const placeholderPattern = /\{\{\s*([\w.-]+)\s*\}\}/g;
+      const placeholderToken = (name) => "{" + "{" + name + "}" + "}";
+
+      const elements = {
+        workspaceSub: document.getElementById("workspaceSub"),
+        workspaceAlert: document.getElementById("workspaceAlert"),
+        workspaceEmpty: document.getElementById("workspaceEmpty"),
+        workspaceForm: document.getElementById("workspaceForm"),
+        editName: document.getElementById("editName"),
+        editCategory: document.getElementById("editCategory"),
+        editDescription: document.getElementById("editDescription"),
+        editStatus: document.getElementById("editStatus"),
+        editReviewStatus: document.getElementById("editReviewStatus"),
+        editCommands: document.getElementById("editCommands"),
+        lineModeBtn: document.getElementById("lineModeBtn"),
+        bulkModeBtn: document.getElementById("bulkModeBtn"),
+        lineEditor: document.getElementById("lineEditor"),
+        bulkEditor: document.getElementById("bulkEditor"),
+        lineEditorList: document.getElementById("lineEditorList"),
+        lineCountLabel: document.getElementById("lineCountLabel"),
+        addLineBtn: document.getElementById("addLineBtn"),
+        dynamicValuesList: document.getElementById("dynamicValuesList"),
+        addDynamicValueBtn: document.getElementById("addDynamicValueBtn"),
+        previewToggle: document.getElementById("previewToggle"),
+        previewPane: document.getElementById("previewPane"),
+        previewLines: document.getElementById("previewLines"),
+        previewEmpty: document.getElementById("previewEmpty"),
+        compareVersionSelect: document.getElementById("compareVersionSelect"),
+        compareBtn: document.getElementById("compareBtn"),
+        compareEmpty: document.getElementById("compareEmpty"),
+        compareDiff: document.getElementById("compareDiff"),
+        saveScriptBtn: document.getElementById("saveScriptBtn"),
+        resetScriptBtn: document.getElementById("resetScriptBtn"),
+      };
+
+      const state = {
+        currentId: null,
+        currentDetail: null,
+        isNew: false,
+        editMode: "line",
+        lineItems: [],
+        dynamicValues: [],
+        activeLineIndex: null,
+        activeInput: null,
+        initialCommands: "",
+        initialDynamicValues: [],
+        compareVersionId: null,
+        compareBaseCommands: null,
+        compareTimer: null,
+        previewTimer: null,
+      };
+
+      const buildHeaders = () => ({
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken || "",
+      });
+
+      const generateId = () => `id_${Math.random().toString(36).slice(2)}${Date.now()}`;
+
+      const showAlert = (message, level = "danger") => {
+        if (!elements.workspaceAlert) return;
+        elements.workspaceAlert.className = `alert alert-${level}`;
+        elements.workspaceAlert.textContent = message;
+        elements.workspaceAlert.classList.remove("d-none");
+      };
+
+      const clearAlert = () => {
+        if (!elements.workspaceAlert) return;
+        elements.workspaceAlert.className = "alert d-none";
+        elements.workspaceAlert.textContent = "";
+      };
+
+      const setFormVisibility = (visible) => {
+        if (elements.workspaceEmpty) {
+          elements.workspaceEmpty.classList.toggle("d-none", visible);
+        }
+        if (elements.workspaceForm) {
+          elements.workspaceForm.classList.toggle("d-none", !visible);
+        }
+      };
+
+      const updateSubtitle = (text) => {
+        if (elements.workspaceSub) elements.workspaceSub.textContent = text;
+      };
+
+      const setActionsEnabled = (enabled) => {
+        if (elements.saveScriptBtn) elements.saveScriptBtn.disabled = !enabled;
+        if (elements.resetScriptBtn) elements.resetScriptBtn.disabled = !enabled;
+        const fields = elements.workspaceForm?.querySelectorAll("input, select, textarea, button");
+        if (fields) {
+          fields.forEach((field) => {
+            if (field.id === "compareBtn" || field.id === "compareVersionSelect") {
+              field.disabled = !enabled || !state.currentId;
+              return;
+            }
+            if (field.id === "previewToggle") {
+              field.disabled = !enabled;
+              return;
+            }
+            if (field === elements.saveScriptBtn || field === elements.resetScriptBtn) {
+              return;
+            }
+            field.disabled = !enabled;
+          });
+        }
+      };
+
+      const setMode = (isNewMode) => {
+        state.isNew = isNewMode;
+        if (elements.saveScriptBtn) {
+          elements.saveScriptBtn.textContent = isNewMode ? "Create script" : "Save changes";
+        }
+      };
+
+      const formatDateTime = (value) => {
+        if (!value) return "-";
+        const parsed = new Date(value);
+        if (Number.isNaN(parsed.getTime())) return value;
+        return parsed.toLocaleString();
+      };
+
+      const buildLineItemsFromText = (text) => {
+        if (!text) return [];
+        return text.split(/\r?\n/).map((line) => ({
+          id: generateId(),
+          text: line,
+          isDeleted: false,
+          isNew: false,
+        }));
+      };
+
+      const serializeLineItems = () =>
+        state.lineItems
+          .filter((line) => !line.isDeleted)
+          .map((line) => line.text)
+          .join("\n");
+
+      const getCurrentCommands = () =>
+        state.editMode === "bulk"
+          ? elements.editCommands.value
+          : serializeLineItems();
+
+      const setEditMode = (mode, options = {}) => {
+        if (!elements.lineEditor || !elements.bulkEditor) return;
+        const currentMode = state.editMode;
+        if (currentMode === mode) return;
+        if (currentMode === "line" && mode === "bulk" && !options.skipSync) {
+          elements.editCommands.value = serializeLineItems();
+        }
+        if (currentMode === "bulk" && mode === "line" && !options.skipSync) {
+          state.lineItems = buildLineItemsFromText(elements.editCommands.value);
+          renderLineEditor();
+        }
+        state.editMode = mode;
+        elements.lineEditor.classList.toggle("d-none", mode !== "line");
+        elements.bulkEditor.classList.toggle("d-none", mode !== "bulk");
+        if (elements.lineModeBtn) elements.lineModeBtn.classList.toggle("active", mode === "line");
+        if (elements.bulkModeBtn) elements.bulkModeBtn.classList.toggle("active", mode === "bulk");
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const updateLineCount = () => {
+        if (!elements.lineCountLabel) return;
+        const activeCount = state.lineItems.filter((line) => !line.isDeleted).length;
+        const deletedCount = state.lineItems.length - activeCount;
+        elements.lineCountLabel.textContent = deletedCount
+          ? `${activeCount} lines (${deletedCount} deleted)`
+          : `${activeCount} lines`;
+      };
+
+      const renderLineEditor = () => {
+        if (!elements.lineEditorList) return;
+        elements.lineEditorList.innerHTML = "";
+        if (!state.lineItems.length) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = "No commands yet. Add a line to get started.";
+          elements.lineEditorList.appendChild(empty);
+          updateLineCount();
+          return;
+        }
+        state.lineItems.forEach((line, index) => {
+          const row = document.createElement("div");
+          row.className = "script-line editor-line";
+          row.dataset.lineIndex = String(index);
+          if (line.isNew) row.classList.add("is-new");
+          if (line.isDeleted) row.classList.add("is-deleted");
+
+          const number = document.createElement("div");
+          number.className = "script-line-number";
+          number.textContent = String(index + 1);
+
+          const inputWrap = document.createElement("div");
+          inputWrap.className = "flex-grow-1";
+          const input = document.createElement("input");
+          input.type = "text";
+          input.className = "form-control form-control-sm line-input";
+          input.value = line.text;
+          input.disabled = line.isDeleted || !canManage;
+          input.dataset.lineIndex = String(index);
+          inputWrap.appendChild(input);
+
+          const actions = document.createElement("div");
+          actions.className = "script-line-actions";
+          const disableLineActions = line.isDeleted;
+          actions.appendChild(buildLineAction("add-above", "bi bi-plus-circle", "Add command above", index, disableLineActions));
+          actions.appendChild(buildLineAction("add-below", "bi bi-plus-circle-fill", "Add command below", index, disableLineActions));
+          actions.appendChild(buildLineAction("move-up", "bi bi-arrow-up", "Move command up", index, disableLineActions || index === 0));
+          actions.appendChild(buildLineAction("move-down", "bi bi-arrow-down", "Move command down", index, disableLineActions || index === state.lineItems.length - 1));
+          if (line.isDeleted) {
+            actions.appendChild(buildLineAction("undo", "bi bi-arrow-counterclockwise", "Undo delete", index));
+          } else {
+            actions.appendChild(buildLineAction("delete", "bi bi-trash", "Delete command", index));
+          }
+
+          row.appendChild(number);
+          row.appendChild(inputWrap);
+          row.appendChild(actions);
+          elements.lineEditorList.appendChild(row);
+        });
+        updateLineCount();
+      };
+
+      const buildLineAction = (action, icon, label, index, disabled = false) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-sm btn-outline-secondary";
+        button.dataset.lineAction = action;
+        button.dataset.lineIndex = String(index);
+        button.title = label;
+        if (disabled || !canManage) {
+          button.disabled = true;
+        }
+        const iconEl = document.createElement("i");
+        iconEl.className = icon;
+        button.appendChild(iconEl);
+        return button;
+      };
+
+      const insertLineAt = (index) => {
+        const newLine = {
+          id: generateId(),
+          text: "",
+          isDeleted: false,
+          isNew: true,
+        };
+        state.lineItems.splice(index, 0, newLine);
+        renderLineEditor();
+        focusLineInput(index);
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const focusLineInput = (index) => {
+        const input = elements.lineEditorList?.querySelector(
+          `.line-input[data-line-index="${index}"]`
+        );
+        if (input) {
+          input.focus();
+        }
+      };
+
+      const removeLine = (index) => {
+        const line = state.lineItems[index];
+        if (!line) return;
+        line.isDeleted = true;
+        renderLineEditor();
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const undoRemoveLine = (index) => {
+        const line = state.lineItems[index];
+        if (!line) return;
+        line.isDeleted = false;
+        renderLineEditor();
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const moveLine = (index, direction) => {
+        const target = index + direction;
+        if (target < 0 || target >= state.lineItems.length) return;
+        const temp = state.lineItems[index];
+        state.lineItems[index] = state.lineItems[target];
+        state.lineItems[target] = temp;
+        renderLineEditor();
+        focusLineInput(target);
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const addLineAtEnd = () => {
+        state.lineItems.push({
+          id: generateId(),
+          text: "",
+          isDeleted: false,
+          isNew: true,
+        });
+        renderLineEditor();
+        focusLineInput(state.lineItems.length - 1);
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const setActiveLine = (index, input) => {
+        state.activeLineIndex = index;
+        state.activeInput = input;
+      };
+
+      const updateLineText = (index, value) => {
+        const line = state.lineItems[index];
+        if (!line) return;
+        line.text = value;
+      };
+
+      const collectDynamicValues = () =>
+        state.dynamicValues.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          description: entry.description,
+          sample_value: entry.sample_value,
+        }));
+
+      const renderDynamicValues = () => {
+        if (!elements.dynamicValuesList) return;
+        elements.dynamicValuesList.innerHTML = "";
+        if (!state.dynamicValues.length) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = "No dynamic values yet.";
+          elements.dynamicValuesList.appendChild(empty);
+          return;
+        }
+        state.dynamicValues.forEach((entry) => {
+          const row = document.createElement("div");
+          row.className = "dynamic-value-row";
+          row.dataset.valueId = entry.id;
+
+          const grid = document.createElement("div");
+          grid.className = "row g-2";
+
+          grid.appendChild(buildDynamicField("Name", "dv-name", entry.name, entry.id));
+          grid.appendChild(buildDynamicField("Description", "dv-description", entry.description, entry.id, true));
+          grid.appendChild(buildDynamicField("Sample value", "dv-sample", entry.sample_value, entry.id));
+
+          const actions = document.createElement("div");
+          actions.className = "col-12 col-md-2 d-flex align-items-end gap-2";
+          const insertBtn = document.createElement("button");
+          insertBtn.type = "button";
+          insertBtn.className = "btn btn-outline-secondary btn-sm";
+          insertBtn.dataset.dynamicInsert = entry.id;
+          insertBtn.title = "Insert placeholder";
+          insertBtn.innerHTML = "<i class=\"bi bi-plus-circle\"></i>";
+          const deleteBtn = document.createElement("button");
+          deleteBtn.type = "button";
+          deleteBtn.className = "btn btn-outline-danger btn-sm";
+          deleteBtn.dataset.dynamicRemove = entry.id;
+          deleteBtn.title = "Remove value";
+          deleteBtn.innerHTML = "<i class=\"bi bi-trash\"></i>";
+          actions.appendChild(insertBtn);
+          actions.appendChild(deleteBtn);
+          grid.appendChild(actions);
+
+          row.appendChild(grid);
+          elements.dynamicValuesList.appendChild(row);
+        });
+      };
+
+      const buildDynamicField = (labelText, inputClass, value, id, wide = false) => {
+        const wrapper = document.createElement("div");
+        wrapper.className = wide ? "col-12 col-md-5" : "col-12 col-md-3";
+        const label = document.createElement("label");
+        label.className = "form-label small";
+        label.textContent = labelText;
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = `form-control form-control-sm ${inputClass}`;
+        input.dataset.valueId = id;
+        input.value = value || "";
+        input.disabled = !canManage;
+        wrapper.appendChild(label);
+        wrapper.appendChild(input);
+        return wrapper;
+      };
+
+      const addDynamicValue = () => {
+        state.dynamicValues.push({
+          id: generateId(),
+          name: "",
+          description: "",
+          sample_value: "",
+        });
+        renderDynamicValues();
+      };
+
+      const getDynamicValueMap = () => {
+        const map = new Map();
+        state.dynamicValues.forEach((entry) => {
+          if (entry.name) {
+            map.set(entry.name, entry);
+          }
+        });
+        return map;
+      };
+
+      const renderPreview = () => {
+        if (!elements.previewToggle || !elements.previewPane || !elements.previewLines || !elements.previewEmpty) {
+          return;
+        }
+        const showPreview = elements.previewToggle.checked;
+        elements.previewPane.classList.toggle("d-none", !showPreview);
+        if (!showPreview) {
+          elements.previewEmpty.classList.add("d-none");
+          return;
+        }
+        const commands = getCurrentCommands();
+        const lines = commands ? commands.split(/\r?\n/) : [];
+        const dynamicMap = getDynamicValueMap();
+        elements.previewLines.innerHTML = "";
+        if (!dynamicMap.size) {
+          elements.previewEmpty.classList.remove("d-none");
+        } else {
+          elements.previewEmpty.classList.add("d-none");
+        }
+        if (!lines.length) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = "No commands to preview.";
+          elements.previewLines.appendChild(empty);
+          return;
+        }
+        lines.forEach((lineText, index) => {
+          const row = document.createElement("div");
+          row.className = "script-line";
+          const number = document.createElement("div");
+          number.className = "script-line-number";
+          number.textContent = String(index + 1);
+          const text = document.createElement("div");
+          text.className = "script-line-text";
+          appendPreviewText(text, lineText, dynamicMap);
+          row.appendChild(number);
+          row.appendChild(text);
+          elements.previewLines.appendChild(row);
+        });
+      };
+
+      const appendPreviewText = (container, text, dynamicMap) => {
+        if (!text) {
+          container.textContent = " ";
+          return;
+        }
+        placeholderPattern.lastIndex = 0;
+        let lastIndex = 0;
+        let match;
+        while ((match = placeholderPattern.exec(text)) !== null) {
+          if (match.index > lastIndex) {
+            container.appendChild(
+              document.createTextNode(text.slice(lastIndex, match.index))
+            );
+          }
+          const name = match[1];
+          const dynamicValue = dynamicMap.get(name);
+          const pill = document.createElement("span");
+          const placeholderText = placeholderToken(name);
+          if (dynamicValue && dynamicValue.sample_value) {
+            pill.className = "dynamic-pill dynamic-pill--sample";
+            pill.textContent = dynamicValue.sample_value;
+            pill.title = placeholderText;
+          } else {
+            pill.className = "dynamic-pill";
+            pill.textContent = placeholderText;
+          }
+          container.appendChild(pill);
+          lastIndex = placeholderPattern.lastIndex;
+        }
+        if (lastIndex < text.length) {
+          container.appendChild(
+            document.createTextNode(text.slice(lastIndex))
+          );
+        }
+      };
+
+      const schedulePreviewUpdate = () => {
+        if (state.previewTimer) {
+          window.clearTimeout(state.previewTimer);
+        }
+        state.previewTimer = window.setTimeout(renderPreview, 150);
+      };
+
+      const populateVersionSelect = (versions) => {
+        if (!elements.compareVersionSelect) return;
+        elements.compareVersionSelect.innerHTML = "<option value=\"\">Select a version</option>";
+        if (!versions || !versions.length) {
+          return;
+        }
+        versions.forEach((version) => {
+          const option = document.createElement("option");
+          option.value = version.id;
+          option.textContent = `v${version.version} - ${formatDateTime(version.created_at)}`;
+          elements.compareVersionSelect.appendChild(option);
+        });
+      };
+
+      const renderDiff = (baseText, currentText) => {
+        if (!elements.compareDiff || !elements.compareEmpty) return;
+        if (!window.Diff || !window.Diff2Html) {
+          elements.compareEmpty.textContent = "Diff libraries failed to load.";
+          elements.compareDiff.classList.add("d-none");
+          return;
+        }
+        const diffString = Diff.createTwoFilesPatch(
+          "Previous version",
+          "Current edits",
+          baseText || "",
+          currentText || "",
+          "",
+          ""
+        );
+        const diffHtml = Diff2Html.html(diffString, {
+          drawFileList: false,
+          matching: "lines",
+          outputFormat: "side-by-side",
+          diffStyle: "word",
+        });
+        elements.compareEmpty.classList.add("d-none");
+        elements.compareDiff.classList.remove("d-none");
+        elements.compareDiff.innerHTML = diffHtml;
+      };
+
+      const scheduleDiffUpdate = () => {
+        if (!state.compareBaseCommands) return;
+        if (state.compareTimer) {
+          window.clearTimeout(state.compareTimer);
+        }
+        state.compareTimer = window.setTimeout(() => {
+          renderDiff(state.compareBaseCommands, getCurrentCommands());
+        }, 200);
+      };
+
+      const clearCompare = (message) => {
+        if (elements.compareDiff) {
+          elements.compareDiff.classList.add("d-none");
+          elements.compareDiff.innerHTML = "";
+        }
+        if (elements.compareEmpty) {
+          elements.compareEmpty.textContent = message;
+          elements.compareEmpty.classList.remove("d-none");
+        }
+        state.compareVersionId = null;
+        state.compareBaseCommands = null;
+      };
+
+      const loadCompareVersion = async () => {
+        if (!state.currentId) {
+          clearCompare("Save the script to enable compare.");
+          return;
+        }
+        const versionId = elements.compareVersionSelect?.value;
+        if (!versionId) {
+          clearCompare("Select a version to compare.");
+          return;
+        }
+        try {
+          const response = await fetch(`${apiBase}/${state.currentId}/versions/${versionId}`);
+          if (!response.ok) {
+            throw new Error("Failed to load version.");
+          }
+          const payload = await response.json();
+          state.compareVersionId = versionId;
+          state.compareBaseCommands = payload.version.commands || "";
+          renderDiff(state.compareBaseCommands, getCurrentCommands());
+        } catch (error) {
+          clearCompare(error.message || "Failed to load version.");
+        }
+      };
+
+      const clearForm = () => {
+        elements.editName.value = "";
+        elements.editCategory.value = "";
+        elements.editDescription.value = "";
+        elements.editStatus.value = "enabled";
+        elements.editReviewStatus.value = "draft";
+        elements.editCommands.value = "";
+        state.lineItems = [];
+        state.dynamicValues = [];
+        renderLineEditor();
+        renderDynamicValues();
+        populateVersionSelect([]);
+        clearCompare("Select a version to compare.");
+        schedulePreviewUpdate();
+      };
+
+      const fillForm = (script) => {
+        elements.editName.value = script.name || "";
+        elements.editCategory.value = script.category || "";
+        elements.editDescription.value = script.description || "";
+        elements.editStatus.value = script.status || "enabled";
+        elements.editReviewStatus.value = script.review_status || "draft";
+        elements.editCommands.value = script.commands || "";
+        state.lineItems = buildLineItemsFromText(script.commands || "");
+        state.dynamicValues = Array.isArray(script.dynamic_values) ? script.dynamic_values : [];
+        renderLineEditor();
+        renderDynamicValues();
+        populateVersionSelect(script.versions || []);
+        clearCompare("Select a version to compare.");
+        schedulePreviewUpdate();
+      };
+
+      const loadScript = async (scriptId, options = {}) => {
+        const numericId = Number(scriptId);
+        if (Number.isNaN(numericId)) return;
+        if (!options.silent) {
+          clearAlert();
+        }
+        try {
+          const response = await fetch(`${apiBase}/${numericId}`);
+          if (!response.ok) {
+            throw new Error("Unable to load script.");
+          }
+          const payload = await response.json();
+          state.currentId = numericId;
+          state.currentDetail = payload.script;
+          state.initialCommands = payload.script.commands || "";
+          state.initialDynamicValues = JSON.parse(JSON.stringify(payload.script.dynamic_values || []));
+          setMode(false);
+          fillForm(payload.script);
+          setFormVisibility(true);
+          updateSubtitle(`Editing ${payload.script.name || "script"}.`);
+          setActionsEnabled(canManage);
+        } catch (error) {
+          state.currentId = null;
+          state.currentDetail = null;
+          setFormVisibility(false);
+          updateSubtitle("Select a script to edit or create a new one.");
+          setActionsEnabled(false);
+          if (!options.silent) {
+            showAlert("Failed to load script details.");
+          }
+        }
+      };
+
+      const collectPayload = () => ({
+        name: elements.editName.value.trim(),
+        category: elements.editCategory.value.trim(),
+        description: elements.editDescription.value.trim(),
+        status: elements.editStatus.value,
+        review_status: elements.editReviewStatus.value,
+        commands: getCurrentCommands().trim(),
+        dynamic_values: collectDynamicValues(),
+      });
+
+      const saveScript = async () => {
+        if (!canManage) return;
+        clearAlert();
+        const payload = collectPayload();
+        if (!payload.name) {
+          showAlert("Script name is required.");
+          return;
+        }
+        if (!payload.commands) {
+          showAlert("Script commands are required.");
+          return;
+        }
+        const endpoint = state.isNew ? apiBase : `${apiBase}/${state.currentId}`;
+        try {
+          const response = await fetch(endpoint, {
+            method: "POST",
+            headers: buildHeaders(),
+            body: JSON.stringify(payload),
+          });
+          const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data.error || "Failed to save script.");
+          }
+          if (state.isNew) {
+            window.history.replaceState({}, "", `${workspaceBase}?script=${data.script.id}`);
+            await loadScript(data.script.id, { silent: true });
+            showAlert("Script created.", "success");
+          } else {
+            await loadScript(state.currentId, { silent: true });
+            showAlert("Script updated.", "success");
+          }
+        } catch (error) {
+          showAlert(error.message || "Failed to save script.");
+        }
+      };
+
+      const resetForm = () => {
+        clearAlert();
+        if (state.isNew) {
+          clearForm();
+          return;
+        }
+        const restored = {
+          name: state.currentDetail?.name || "",
+          category: state.currentDetail?.category || "",
+          description: state.currentDetail?.description || "",
+          status: state.currentDetail?.status || "enabled",
+          review_status: state.currentDetail?.review_status || "draft",
+          commands: state.initialCommands || "",
+          dynamic_values: state.initialDynamicValues || [],
+          versions: state.currentDetail?.versions || [],
+        };
+        fillForm(restored);
+      };
+
+      const insertPlaceholder = (name) => {
+        if (!name) return;
+        const placeholder = placeholderToken(name);
+        if (state.editMode === "bulk") {
+          const textarea = elements.editCommands;
+          const start = textarea.selectionStart || 0;
+          const end = textarea.selectionEnd || 0;
+          const value = textarea.value;
+          textarea.value = value.slice(0, start) + placeholder + value.slice(end);
+          textarea.focus();
+          const cursor = start + placeholder.length;
+          textarea.setSelectionRange(cursor, cursor);
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+          return;
+        }
+        if (state.activeInput && state.activeLineIndex !== null) {
+          const input = state.activeInput;
+          const start = input.selectionStart || 0;
+          const end = input.selectionEnd || 0;
+          const value = input.value;
+          const updated = value.slice(0, start) + placeholder + value.slice(end);
+          input.value = updated;
+          updateLineText(state.activeLineIndex, updated);
+          const cursor = start + placeholder.length;
+          input.setSelectionRange(cursor, cursor);
+          input.focus();
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+          return;
+        }
+        if (!state.lineItems.length) {
+          state.lineItems.push({
+            id: generateId(),
+            text: placeholder,
+            isDeleted: false,
+            isNew: true,
+          });
+          renderLineEditor();
+          focusLineInput(0);
+        } else {
+          const index = state.lineItems.length;
+          state.lineItems.push({
+            id: generateId(),
+            text: placeholder,
+            isDeleted: false,
+            isNew: true,
+          });
+          renderLineEditor();
+          focusLineInput(index);
+        }
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      if (elements.lineModeBtn) {
+        elements.lineModeBtn.addEventListener("click", () => setEditMode("line"));
+      }
+
+      if (elements.bulkModeBtn) {
+        elements.bulkModeBtn.addEventListener("click", () => setEditMode("bulk"));
+      }
+
+      if (elements.addLineBtn) {
+        elements.addLineBtn.addEventListener("click", () => {
+          if (!canManage) return;
+          addLineAtEnd();
+        });
+      }
+
+      if (elements.lineEditorList) {
+        elements.lineEditorList.addEventListener("click", (event) => {
+          const button = event.target.closest("[data-line-action]");
+          if (!button) return;
+          const index = Number(button.dataset.lineIndex);
+          if (Number.isNaN(index)) return;
+          const action = button.dataset.lineAction;
+          if (action === "add-above") {
+            insertLineAt(index);
+          } else if (action === "add-below") {
+            insertLineAt(index + 1);
+          } else if (action === "move-up") {
+            moveLine(index, -1);
+          } else if (action === "move-down") {
+            moveLine(index, 1);
+          } else if (action === "delete") {
+            removeLine(index);
+          } else if (action === "undo") {
+            undoRemoveLine(index);
+          }
+        });
+
+        elements.lineEditorList.addEventListener("input", (event) => {
+          const input = event.target.closest(".line-input");
+          if (!input) return;
+          const index = Number(input.dataset.lineIndex);
+          if (Number.isNaN(index)) return;
+          updateLineText(index, input.value);
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+        });
+
+        elements.lineEditorList.addEventListener("focusin", (event) => {
+          const input = event.target.closest(".line-input");
+          if (!input) return;
+          const index = Number(input.dataset.lineIndex);
+          if (Number.isNaN(index)) return;
+          setActiveLine(index, input);
+        });
+      }
+
+      if (elements.editCommands) {
+        elements.editCommands.addEventListener("input", () => {
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+        });
+      }
+
+      if (elements.addDynamicValueBtn) {
+        elements.addDynamicValueBtn.addEventListener("click", () => {
+          if (!canManage) return;
+          addDynamicValue();
+        });
+      }
+
+      if (elements.dynamicValuesList) {
+        elements.dynamicValuesList.addEventListener("input", (event) => {
+          const input = event.target;
+          const id = input.dataset.valueId;
+          if (!id) return;
+          const entry = state.dynamicValues.find((item) => item.id === id);
+          if (!entry) return;
+          if (input.classList.contains("dv-name")) {
+            entry.name = input.value.trim();
+          } else if (input.classList.contains("dv-description")) {
+            entry.description = input.value;
+          } else if (input.classList.contains("dv-sample")) {
+            entry.sample_value = input.value;
+          }
+          schedulePreviewUpdate();
+        });
+
+        elements.dynamicValuesList.addEventListener("click", (event) => {
+          const insertBtn = event.target.closest("[data-dynamic-insert]");
+          if (insertBtn) {
+            const id = insertBtn.dataset.dynamicInsert;
+            const entry = state.dynamicValues.find((item) => item.id === id);
+            if (entry && entry.name) {
+              insertPlaceholder(entry.name);
+            }
+            return;
+          }
+          const removeBtn = event.target.closest("[data-dynamic-remove]");
+          if (removeBtn) {
+            const id = removeBtn.dataset.dynamicRemove;
+            state.dynamicValues = state.dynamicValues.filter((item) => item.id !== id);
+            renderDynamicValues();
+            schedulePreviewUpdate();
+          }
+        });
+      }
+
+      if (elements.previewToggle) {
+        elements.previewToggle.addEventListener("change", renderPreview);
+      }
+
+      if (elements.compareBtn) {
+        elements.compareBtn.addEventListener("click", loadCompareVersion);
+      }
+
+      if (elements.compareVersionSelect) {
+        elements.compareVersionSelect.addEventListener("change", () => {
+          if (elements.compareVersionSelect.value) {
+            loadCompareVersion();
+          } else {
+            clearCompare("Select a version to compare.");
+          }
+        });
+      }
+
+      if (elements.saveScriptBtn) {
+        elements.saveScriptBtn.addEventListener("click", saveScript);
+      }
+
+      if (elements.resetScriptBtn) {
+        elements.resetScriptBtn.addEventListener("click", resetForm);
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const initialScriptId = params.get("script");
+      const isNewMode = params.get("new") === "1";
+
+      if (initialScriptId) {
+        loadScript(initialScriptId);
+      } else if (isNewMode) {
+        clearAlert();
+        state.currentId = null;
+        state.currentDetail = null;
+        state.initialCommands = "";
+        state.initialDynamicValues = [];
+        setMode(true);
+        clearForm();
+        setFormVisibility(true);
+        updateSubtitle("Create a new script in the workspace.");
+        setActionsEnabled(canManage);
+      } else {
+        setFormVisibility(false);
+        updateSubtitle("Select a script to edit or create a new one.");
+        setActionsEnabled(false);
+      }
+
+      if (!canManage) {
+        showAlert("You have read-only access in Script Workspace.", "info");
+      }
+    })();
+  </script>
+{% endblock %}

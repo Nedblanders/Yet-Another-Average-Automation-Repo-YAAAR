@@ -1,0 +1,1044 @@
+<div class="modal fade" id="devieAddModal" tabindex="-1" aria-labelledby="devieAddModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-sm-down">
+    <form
+      method="post"
+      action="{{ url_for('main.device_manager') }}"
+      class="modal-content"
+      id="deviceWizardForm"
+      data-has-errors="{{ 'true' if device_form.errors else 'false' }}"
+      data-snmp-test-url="{{ url_for('main.snmp_onboard_test') }}"
+      data-snmp-preview-url="{{ url_for('main.snmp_onboard_preview') }}"
+      data-snmp-enroll-url="{{ url_for('main.snmp_onboard_enroll') }}"
+      novalidate
+    >
+      <div class="modal-header">
+        <h1 class="modal-title fs-5" id="devieAddModalLabel">Add Device Wizard</h1>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        {{ device_form.hidden_tag() }}
+        <input type="hidden" name="snmp_preview_hostname" data-snmp-preview-input="hostname">
+        <input type="hidden" name="snmp_preview_serial_number" data-snmp-preview-input="serial_number">
+        <input type="hidden" name="snmp_preview_manufacturer" data-snmp-preview-input="manufacturer">
+        <input type="hidden" name="snmp_preview_model" data-snmp-preview-input="model">
+        <input type="hidden" name="snmp_preview_firmware_version" data-snmp-preview-input="firmware_version">
+        <input type="hidden" name="snmp_preview_system_description" data-snmp-preview-input="system_description">
+        <input type="hidden" name="snmp_preview_system_location" data-snmp-preview-input="system_location">
+        <input type="hidden" name="snmp_preview_management_default_gateway" data-snmp-preview-input="management_default_gateway">
+
+        <div data-step="method">
+          <div class="text-muted small mb-3">Choose how you want to add the device.</div>
+          <div class="list-group">
+            <label class="list-group-item d-flex gap-3 align-items-start">
+              <input
+                class="form-check-input mt-1"
+                type="radio"
+                name="onboard_method"
+                value="snmp"
+                checked
+              >
+              <div>
+                <div class="fw-semibold">Add using SNMP</div>
+                <div class="text-muted small">Discover hostname and device details automatically.</div>
+              </div>
+            </label>
+            <label class="list-group-item d-flex gap-3 align-items-start">
+              <input
+                class="form-check-input mt-1"
+                type="radio"
+                name="onboard_method"
+                value="manual"
+              >
+              <div>
+                <div class="fw-semibold">Manual Add</div>
+                <div class="text-muted small">Enter the hostname and IP address yourself.</div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div class="d-none" data-step="snmp">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <div class="text-muted small"><span class="text-danger">*</span> Required</div>
+            <button
+              class="btn btn-sm btn-outline-secondary"
+              type="button"
+              data-bs-toggle="collapse"
+              data-bs-target="#snmpAdvancedSettings"
+              aria-expanded="false"
+              aria-controls="snmpAdvancedSettings"
+            >
+              SNMP settings
+            </button>
+          </div>
+          <div class="row g-3">
+            <div class="col-12 col-md-6">
+              <label class="form-label" for="snmpIpAddress">IP address <span class="text-danger">*</span></label>
+              <input class="form-control" id="snmpIpAddress" name="snmp_ip_address" data-snmp-ip type="text">
+            </div>
+          </div>
+          <div class="collapse mt-3" id="snmpAdvancedSettings">
+            <div class="row g-3">
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="snmpOnboardMode">SNMP mode</label>
+                <select class="form-select" id="snmpOnboardMode" name="snmp_onboard_mode" data-snmp-mode>
+                  <option value="snmpv3" selected>SNMPv3 (default)</option>
+                  <option value="snmpv2">SNMPv2</option>
+                </select>
+              </div>
+              <div class="col-12 col-md-6" data-snmpv2-fields>
+                <label class="form-label" for="snmpOnboardCommunity">SNMPv2 community</label>
+                <input
+                  class="form-control"
+                  id="snmpOnboardCommunity"
+                  name="snmp_onboard_community"
+                  data-snmp-community
+                  type="password"
+                  autocomplete="new-password"
+                >
+                <div class="form-text">Used for the SNMP test and enrollment.</div>
+              </div>
+              <div class="col-12 col-md-6" data-snmpv3-fields>
+                <label class="form-label" for="snmpOnboardV3User">SNMPv3 username</label>
+                <input
+                  class="form-control"
+                  id="snmpOnboardV3User"
+                  name="snmp_onboard_v3_user"
+                  data-snmpv3-user
+                  type="text"
+                >
+                <div class="form-text">Required for SNMPv3 testing, discovery, and enrollment.</div>
+              </div>
+              <div class="col-12 col-md-6" data-snmpv3-fields>
+                <label class="form-label" for="snmpOnboardV3AuthProtocol">SNMPv3 auth protocol</label>
+                <select class="form-select" id="snmpOnboardV3AuthProtocol" name="snmp_onboard_v3_auth_protocol" data-snmpv3-auth-protocol>
+                  <option value="none">None</option>
+                  <option value="sha" selected>SHA</option>
+                  <option value="md5">MD5</option>
+                </select>
+                <div class="form-text">If SHA/MD5 is selected, an auth key is required.</div>
+              </div>
+              <div class="col-12 col-md-6" data-snmpv3-fields>
+                <label class="form-label" for="snmpOnboardV3AuthKey">SNMPv3 auth key</label>
+                <input
+                  class="form-control"
+                  id="snmpOnboardV3AuthKey"
+                  name="snmp_onboard_v3_auth_key"
+                  data-snmpv3-auth-key
+                  type="password"
+                  autocomplete="new-password"
+                >
+                <div class="form-text">Leave blank only when auth protocol is set to None.</div>
+              </div>
+              <div class="col-12 col-md-6" data-snmpv3-fields>
+                <label class="form-label" for="snmpOnboardV3PrivProtocol">SNMPv3 privacy protocol</label>
+                <select class="form-select" id="snmpOnboardV3PrivProtocol" name="snmp_onboard_v3_priv_protocol" data-snmpv3-priv-protocol>
+                  <option value="none">None</option>
+                  <option value="aes" selected>AES-128</option>
+                  <option value="des">DES</option>
+                </select>
+                <div class="form-text">Privacy requires auth protocol + privacy key.</div>
+              </div>
+              <div class="col-12 col-md-6" data-snmpv3-fields>
+                <label class="form-label" for="snmpOnboardV3PrivKey">SNMPv3 privacy key</label>
+                <input
+                  class="form-control"
+                  id="snmpOnboardV3PrivKey"
+                  name="snmp_onboard_v3_priv_key"
+                  data-snmpv3-priv-key
+                  type="password"
+                  autocomplete="new-password"
+                >
+                <div class="form-text">Required only when privacy protocol is AES/DES.</div>
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="snmpOnboardPort">SNMP port</label>
+                <input
+                  class="form-control"
+                  id="snmpOnboardPort"
+                  name="snmp_onboard_port"
+                  data-snmp-port
+                  type="number"
+                  min="1"
+                  max="65535"
+                  value="161"
+                >
+              </div>
+            </div>
+          </div>
+          <div class="mt-3">
+            <button class="btn btn-outline-primary" type="button" data-snmp-test>Test SNMP configuration</button>
+            <div class="alert d-none mt-3 mb-0" role="alert" data-snmp-test-alert></div>
+          </div>
+        </div>
+
+        <div class="d-none" data-step="manual">
+          <div class="text-muted small mb-3"><span class="text-danger">*</span> Required</div>
+          {% if device_form.errors %}
+            <div class="alert alert-warning py-2">
+              Device not added. Fix the highlighted fields, then save again.
+            </div>
+          {% endif %}
+          <div class="row g-3">
+            <div class="col-12 col-md-3">
+              <label class="form-label" for="{{ device_form.hostname.id }}">{{ device_form.hostname.label.text }} <span class="text-danger">*</span></label>
+              {{ device_form.hostname(
+                class="form-control" ~ (" is-invalid" if device_form.hostname.errors else ""),
+                **{"data-manual-hostname": "true", "autocomplete": "off", "spellcheck": "false"}
+              ) }}
+              <div class="invalid-feedback" data-manual-hostname-feedback>
+                {% if device_form.hostname.errors %}
+                  {{ device_form.hostname.errors[0] }}
+                {% else %}
+                  Hostname may include letters, numbers, ., _, - (no spaces).
+                {% endif %}
+              </div>
+            </div>
+            <div class="col-12 col-md-3">
+              <label class="form-label" for="{{ device_form.ip_address.id }}">{{ device_form.ip_address.label.text }} <span class="text-danger">*</span></label>
+              {{ device_form.ip_address(
+                class="form-control" ~ (" is-invalid" if device_form.ip_address.errors else ""),
+                **{"data-manual-ip": "true", "autocomplete": "off", "spellcheck": "false"}
+              ) }}
+              <div class="invalid-feedback" data-manual-ip-feedback>
+                {% if device_form.ip_address.errors %}
+                  {{ device_form.ip_address.errors[0] }}
+                {% else %}
+                  Enter a valid IPv4 or IPv6 address.
+                {% endif %}
+              </div>
+            </div>
+            <div class="col-12 col-md-3">
+              <label class="form-label" for="{{ device_form.device_type.id }}">{{ device_form.device_type.label.text }}</label>
+              {{ device_form.device_type(class="form-select") }}
+              {% if device_form.device_type.errors %}
+                <div class="text-danger small">{{ device_form.device_type.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-3">
+              <label class="form-label" for="{{ device_form.managagement_subnet.id }}">{{ device_form.managagement_subnet.label.text }}</label>
+              {{ device_form.managagement_subnet(class="form-select") }}
+              {% if device_form.managagement_subnet.errors %}
+                <div class="text-danger small">{{ device_form.managagement_subnet.errors[0] }}</div>
+              {% endif %}
+            </div>
+          </div>
+          <div class="row g-3 mt-1">
+            <div class="col-12 col-md-4">
+              <label class="form-label" for="{{ device_form.alive_check_method.id }}">{{ device_form.alive_check_method.label.text }} <span class="text-danger">*</span></label>
+              {{ device_form.alive_check_method(class="form-select", **{"data-alive-check": "true"}) }}
+              {% if device_form.alive_check_method.errors %}
+                <div class="text-danger small">{{ device_form.alive_check_method.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4" data-manual-snmpv2-fields>
+              <label class="form-label" for="{{ device_form.snmp_community.id }}">{{ device_form.snmp_community.label.text }}</label>
+              {{ device_form.snmp_community(class="form-control", placeholder="Required for SNMPv2") }}
+              {% if device_form.snmp_community.errors %}
+                <div class="text-danger small">{{ device_form.snmp_community.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4" data-manual-snmp-fields>
+              <label class="form-label" for="{{ device_form.snmp_port.id }}">{{ device_form.snmp_port.label.text }}</label>
+              {{ device_form.snmp_port(class="form-control") }}
+              {% if device_form.snmp_port.errors %}
+                <div class="text-danger small">{{ device_form.snmp_port.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4" data-manual-snmpv3-fields>
+              <label class="form-label" for="{{ device_form.snmp_v3_user.id }}">{{ device_form.snmp_v3_user.label.text }}</label>
+              {{ device_form.snmp_v3_user(class="form-control") }}
+              {% if device_form.snmp_v3_user.errors %}
+                <div class="text-danger small">{{ device_form.snmp_v3_user.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4" data-manual-snmpv3-fields>
+              <label class="form-label" for="{{ device_form.snmp_v3_auth_protocol.id }}">{{ device_form.snmp_v3_auth_protocol.label.text }}</label>
+              {{ device_form.snmp_v3_auth_protocol(class="form-select") }}
+              {% if device_form.snmp_v3_auth_protocol.errors %}
+                <div class="text-danger small">{{ device_form.snmp_v3_auth_protocol.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4" data-manual-snmpv3-fields>
+              <label class="form-label" for="{{ device_form.snmp_v3_auth_key.id }}">{{ device_form.snmp_v3_auth_key.label.text }}</label>
+              {{ device_form.snmp_v3_auth_key(class="form-control") }}
+              {% if device_form.snmp_v3_auth_key.errors %}
+                <div class="text-danger small">{{ device_form.snmp_v3_auth_key.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4" data-manual-snmpv3-fields>
+              <label class="form-label" for="{{ device_form.snmp_v3_priv_protocol.id }}">{{ device_form.snmp_v3_priv_protocol.label.text }}</label>
+              {{ device_form.snmp_v3_priv_protocol(class="form-select") }}
+              {% if device_form.snmp_v3_priv_protocol.errors %}
+                <div class="text-danger small">{{ device_form.snmp_v3_priv_protocol.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4" data-manual-snmpv3-fields>
+              <label class="form-label" for="{{ device_form.snmp_v3_priv_key.id }}">{{ device_form.snmp_v3_priv_key.label.text }}</label>
+              {{ device_form.snmp_v3_priv_key(class="form-control") }}
+              {% if device_form.snmp_v3_priv_key.errors %}
+                <div class="text-danger small">{{ device_form.snmp_v3_priv_key.errors[0] }}</div>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+
+        <div class="d-none" data-step="snmp-preview">
+          <div class="text-muted small mb-3">Learned device details</div>
+          <div class="card bg-light border-0">
+            <div class="card-body">
+              <div class="row g-3">
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">Hostname</div>
+                  <div class="fw-semibold" data-snmp-field="hostname">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">IP address</div>
+                  <div class="fw-semibold" data-snmp-field="ip_address">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">Equipment type</div>
+                  <div class="fw-semibold" data-snmp-field="equipment_type">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">Serial number</div>
+                  <div class="fw-semibold" data-snmp-field="serial_number">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">Manufacturer</div>
+                  <div class="fw-semibold" data-snmp-field="manufacturer">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">Model</div>
+                  <div class="fw-semibold" data-snmp-field="model">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">Firmware version</div>
+                  <div class="fw-semibold" data-snmp-field="firmware_version">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">System location</div>
+                  <div class="fw-semibold" data-snmp-field="system_location">-</div>
+                </div>
+                <div class="col-12 col-md-4">
+                  <div class="text-muted small">Management gateway</div>
+                  <div class="fw-semibold" data-snmp-field="management_default_gateway">-</div>
+                </div>
+                <div class="col-12">
+                  <div class="text-muted small">System description</div>
+                  <div class="fw-semibold" data-snmp-field="system_description">-</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="alert d-none mt-3 mb-0" role="alert" data-snmp-preview-alert></div>
+        </div>
+
+        <div class="mt-4 d-none" data-optional-details>
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <div class="text-muted small">Optional details</div>
+            <button
+              class="btn btn-sm btn-outline-secondary"
+              type="button"
+              data-bs-toggle="collapse"
+              data-bs-target="#deviceOptionalDetails"
+              aria-expanded="false"
+              aria-controls="deviceOptionalDetails"
+            >
+              Optional details
+            </button>
+          </div>
+          <div class="collapse" id="deviceOptionalDetails">
+            <div class="row g-3">
+              <div class="col-12 col-md-4" data-snmp-hide>
+                <label class="form-label" for="{{ device_form.model.id }}">{{ device_form.model.label.text }}</label>
+                {{ device_form.model(class="form-control") }}
+                {% if device_form.model.errors %}
+                  <div class="text-danger small">{{ device_form.model.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4" data-snmp-hide>
+                <label class="form-label" for="{{ device_form.manufacturer.id }}">{{ device_form.manufacturer.label.text }}</label>
+                {{ device_form.manufacturer(class="form-control") }}
+                {% if device_form.manufacturer.errors %}
+                  <div class="text-danger small">{{ device_form.manufacturer.errors[0] }}</div>
+                {% endif %}
+              </div>
+
+              <div class="col-12 col-md-4">
+                <label class="form-label" for="{{ device_form.management_vlan.id }}">{{ device_form.management_vlan.label.text }}</label>
+                {{ device_form.management_vlan(class="form-control") }}
+                {% if device_form.management_vlan.errors %}
+                  <div class="text-danger small">{{ device_form.management_vlan.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4" data-snmp-hide>
+                <label class="form-label" for="{{ device_form.management_default_gateway.id }}">{{ device_form.management_default_gateway.label.text }}</label>
+                {{ device_form.management_default_gateway(class="form-control") }}
+                {% if device_form.management_default_gateway.errors %}
+                  <div class="text-danger small">{{ device_form.management_default_gateway.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4">
+                {{ device_form.ipv6_address.label(class="form-label") }}
+                {{ device_form.ipv6_address(class="form-control") }}
+                {% if device_form.ipv6_address.errors %}
+                  <div class="text-danger small">{{ device_form.ipv6_address.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4">
+                {{ device_form.management_ipv6_address.label(class="form-label") }}
+                {{ device_form.management_ipv6_address(class="form-control") }}
+                {% if device_form.management_ipv6_address.errors %}
+                  <div class="text-danger small">{{ device_form.management_ipv6_address.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4">
+                {{ device_form.management_ipv6_prefixlen.label(class="form-label") }}
+                {{ device_form.management_ipv6_prefixlen(class="form-control") }}
+                {% if device_form.management_ipv6_prefixlen.errors %}
+                  <div class="text-danger small">{{ device_form.management_ipv6_prefixlen.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4">
+                {{ device_form.management_ipv6_gateway.label(class="form-label") }}
+                {{ device_form.management_ipv6_gateway(class="form-control") }}
+                {% if device_form.management_ipv6_gateway.errors %}
+                  <div class="text-danger small">{{ device_form.management_ipv6_gateway.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4">
+                {{ device_form.status.label(class="form-label") }}
+                {{ device_form.status(class="form-select") }}
+              </div>
+              <div class="col-12 col-md-4">
+                {{ device_form.site_id.label(class="form-label") }}
+                {{ device_form.site_id(class="form-select") }}
+              </div>
+              <div class="col-12 col-md-4" data-snmp-hide>
+                <label class="form-label" for="{{ device_form.serial_number.id }}">{{ device_form.serial_number.label.text }}</label>
+                {{ device_form.serial_number(class="form-control") }}
+                {% if device_form.serial_number.errors %}
+                  <div class="text-danger small">{{ device_form.serial_number.errors[0] }}</div>
+                {% endif %}
+              </div>
+              <div class="col-12 col-md-4" data-snmp-hide>
+                <label class="form-label" for="{{ device_form.firmware_version.id }}">{{ device_form.firmware_version.label.text }}</label>
+                {{ device_form.firmware_version(class="form-control") }}
+                {% if device_form.firmware_version.errors %}
+                  <div class="text-danger small">{{ device_form.firmware_version.errors[0] }}</div>
+                {% endif %}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer flex-column flex-sm-row align-items-stretch align-items-sm-center">
+        <div class="d-flex w-100 gap-2 d-none" data-step-footer="method">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-primary ms-auto" data-step-continue>Continue</button>
+        </div>
+        <div class="d-flex w-100 gap-2 d-none" data-step-footer="snmp">
+          <button type="button" class="btn btn-outline-secondary" data-step-back>Back</button>
+          <button type="button" class="btn btn-primary ms-auto" data-snmp-continue disabled>Add device</button>
+        </div>
+        <div class="d-flex w-100 gap-2 d-none" data-step-footer="manual">
+          <button type="button" class="btn btn-outline-secondary" data-step-back>Back</button>
+          <button type="submit" class="btn btn-primary ms-auto">Save device</button>
+        </div>
+        <div class="d-flex w-100 gap-2 d-none" data-step-footer="snmp-preview">
+          <button type="button" class="btn btn-outline-secondary" data-step-back>Back</button>
+          <button type="button" class="btn btn-primary ms-auto" data-snmp-enroll>Confirm device enrolment</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script nonce="{{ csp_nonce }}">
+  (() => {
+    const modal = document.getElementById("devieAddModal");
+    if (!modal) return;
+
+    const form = modal.querySelector("#deviceWizardForm");
+    const methodRadios = modal.querySelectorAll('input[name="onboard_method"]');
+    const stepContinueBtn = modal.querySelector("[data-step-continue]");
+    const stepBackButtons = modal.querySelectorAll("[data-step-back]");
+    const snmpTestBtn = modal.querySelector("[data-snmp-test]");
+    const snmpContinueBtn = modal.querySelector("[data-snmp-continue]");
+    const snmpEnrollBtn = modal.querySelector("[data-snmp-enroll]");
+
+    const steps = {
+      method: modal.querySelector('[data-step="method"]'),
+      snmp: modal.querySelector('[data-step="snmp"]'),
+      manual: modal.querySelector('[data-step="manual"]'),
+      preview: modal.querySelector('[data-step="snmp-preview"]'),
+    };
+    const footers = {
+      method: modal.querySelector('[data-step-footer="method"]'),
+      snmp: modal.querySelector('[data-step-footer="snmp"]'),
+      manual: modal.querySelector('[data-step-footer="manual"]'),
+      preview: modal.querySelector('[data-step-footer="snmp-preview"]'),
+    };
+
+    const optionalDetails = modal.querySelector("[data-optional-details]");
+    const snmpHiddenFields = modal.querySelectorAll("[data-snmp-hide]");
+    const snmpTestAlert = modal.querySelector("[data-snmp-test-alert]");
+    const snmpPreviewAlert = modal.querySelector("[data-snmp-preview-alert]");
+    const snmpPreviewFields = modal.querySelectorAll("[data-snmp-field]");
+    const snmpPreviewInputs = modal.querySelectorAll("[data-snmp-preview-input]");
+
+    const snmpIpInput = modal.querySelector("[data-snmp-ip]");
+    const manualIpInput = modal.querySelector("[data-manual-ip]");
+    const manualHostnameInput = modal.querySelector("[data-manual-hostname]");
+    const manualHostnameFeedback = modal.querySelector("[data-manual-hostname-feedback]");
+    const manualIpFeedback = modal.querySelector("[data-manual-ip-feedback]");
+    const snmpCommunityInput = modal.querySelector("[data-snmp-community]");
+    const snmpPortInput = modal.querySelector("[data-snmp-port]");
+    const snmpModeSelect = modal.querySelector("[data-snmp-mode]");
+    const snmpV2Fields = modal.querySelectorAll("[data-snmpv2-fields]");
+    const snmpV3Fields = modal.querySelectorAll("[data-snmpv3-fields]");
+    const snmpV3UserInput = modal.querySelector("[data-snmpv3-user]");
+    const snmpV3AuthProtocol = modal.querySelector("[data-snmpv3-auth-protocol]");
+    const snmpV3AuthKey = modal.querySelector("[data-snmpv3-auth-key]");
+    const snmpV3PrivProtocol = modal.querySelector("[data-snmpv3-priv-protocol]");
+    const snmpV3PrivKey = modal.querySelector("[data-snmpv3-priv-key]");
+
+    const aliveSelect = modal.querySelector("[data-alive-check]");
+    const manualSnmpFields = modal.querySelectorAll("[data-manual-snmp-fields]");
+    const manualSnmpV2Fields = modal.querySelectorAll("[data-manual-snmpv2-fields]");
+    const manualSnmpV3Fields = modal.querySelectorAll("[data-manual-snmpv3-fields]");
+
+    const csrfToken = form?.querySelector('input[name="csrf_token"]')?.value;
+    const hasServerErrors = (form?.dataset.hasErrors || "").toLowerCase() === "true";
+
+    let snmpTestOk = false;
+
+    const setAlert = (target, message, type = "info") => {
+      if (!target) return;
+      target.textContent = message;
+      target.className = `alert alert-${type} mt-3 mb-0`;
+      target.classList.remove("d-none");
+    };
+
+    const clearAlert = (target) => {
+      if (!target) return;
+      target.textContent = "";
+      target.classList.add("d-none");
+    };
+
+    const setFieldState = (input, feedback, errorMessage = "") => {
+      if (!input || !feedback) {
+        return !errorMessage;
+      }
+      if (errorMessage) {
+        input.classList.add("is-invalid");
+        input.classList.remove("is-valid");
+        feedback.textContent = errorMessage;
+        return false;
+      }
+      input.classList.remove("is-invalid");
+      if ((input.value || "").trim()) {
+        input.classList.add("is-valid");
+      } else {
+        input.classList.remove("is-valid");
+      }
+      return true;
+    };
+
+    const isValidIpv4 = (value) => {
+      const parts = value.split(".");
+      if (parts.length !== 4) return false;
+      return parts.every((part) => {
+        if (!/^\d+$/.test(part)) return false;
+        const octet = Number(part);
+        return octet >= 0 && octet <= 255;
+      });
+    };
+
+    const isValidIpv6 = (value) => {
+      if (!value.includes(":")) return false;
+      const normalized = value.toLowerCase();
+      if (normalized.includes(".") && normalized.includes(":")) {
+        return true;
+      }
+      if (!/^[0-9a-f:.]+$/.test(normalized)) return false;
+      if (normalized.split("::").length > 2) return false;
+      const sections = normalized.split(":");
+      if (sections.some((section) => section.length > 4)) return false;
+      if (!normalized.includes("::") && sections.length !== 8) return false;
+      if (normalized.includes("::") && sections.length > 8) return false;
+      return sections.every(
+        (section) => section === "" || /^[0-9a-f]{1,4}$/.test(section)
+      );
+    };
+
+    const validateManualHostname = () => {
+      if (!manualHostnameInput) return true;
+      const value = (manualHostnameInput.value || "").trim();
+      if (!value) {
+        return setFieldState(
+          manualHostnameInput,
+          manualHostnameFeedback,
+          "Hostname is required."
+        );
+      }
+      if (!/^[A-Za-z0-9._-]+$/.test(value)) {
+        return setFieldState(
+          manualHostnameInput,
+          manualHostnameFeedback,
+          "Hostname may include letters, numbers, ., _, - (no spaces)."
+        );
+      }
+      return setFieldState(manualHostnameInput, manualHostnameFeedback);
+    };
+
+    const validateManualIp = () => {
+      if (!manualIpInput) return true;
+      const value = (manualIpInput.value || "").trim();
+      if (!value) {
+        return setFieldState(
+          manualIpInput,
+          manualIpFeedback,
+          "IP address is required."
+        );
+      }
+      if (!isValidIpv4(value) && !isValidIpv6(value)) {
+        return setFieldState(
+          manualIpInput,
+          manualIpFeedback,
+          "Enter a valid IPv4 or IPv6 address."
+        );
+      }
+      return setFieldState(manualIpInput, manualIpFeedback);
+    };
+
+    const validateManualFields = () => {
+      const hostnameValid = validateManualHostname();
+      const ipValid = validateManualIp();
+      return hostnameValid && ipValid;
+    };
+
+    const setStep = (stepName) => {
+      Object.entries(steps).forEach(([name, element]) => {
+        if (!element) return;
+        element.classList.toggle("d-none", name !== stepName);
+      });
+      Object.entries(footers).forEach(([name, element]) => {
+        if (!element) return;
+        element.classList.toggle("d-none", name !== stepName);
+      });
+
+      const showOptional = stepName === "manual" || stepName === "preview";
+      optionalDetails?.classList.toggle("d-none", !showOptional);
+      snmpHiddenFields.forEach((field) => {
+        field.classList.toggle("d-none", stepName === "preview");
+      });
+    };
+
+    const getSelectedMethod = () => {
+      for (const radio of methodRadios) {
+        if (radio.checked) return radio.value;
+      }
+      return "snmp";
+    };
+
+    const syncIpFields = (source, target) => {
+      if (!source || !target) return;
+      if (source.value && target.value !== source.value) {
+        target.value = source.value;
+      }
+    };
+
+    const resetSnmpState = () => {
+      snmpTestOk = false;
+      snmpContinueBtn?.setAttribute("disabled", "disabled");
+      clearAlert(snmpTestAlert);
+      clearAlert(snmpPreviewAlert);
+      snmpPreviewFields.forEach((field) => {
+        field.textContent = "-";
+      });
+      snmpPreviewInputs.forEach((field) => {
+        field.value = "";
+      });
+    };
+
+    const toggleManualSnmpFields = () => {
+      const method = aliveSelect?.value || "ping";
+      const useSnmp = method.startsWith("snmp");
+      const useSnmpV2 = method === "snmpv2";
+      const useSnmpV3 = method === "snmpv3";
+      manualSnmpFields.forEach((field) => field.classList.toggle("d-none", !useSnmp));
+      manualSnmpV2Fields.forEach((field) => field.classList.toggle("d-none", !useSnmpV2));
+      manualSnmpV3Fields.forEach((field) => field.classList.toggle("d-none", !useSnmpV3));
+    };
+
+    const toggleSnmpModeFields = () => {
+      const mode = (snmpModeSelect?.value || "snmpv3").toLowerCase();
+      const useSnmpV2 = mode === "snmpv2";
+      const useSnmpV3 = mode === "snmpv3";
+      snmpV2Fields.forEach((field) => field.classList.toggle("d-none", !useSnmpV2));
+      snmpV3Fields.forEach((field) => field.classList.toggle("d-none", !useSnmpV3));
+    };
+
+    const gatherSnmpPayload = () => {
+      return {
+        ip_address: (snmpIpInput?.value || "").trim(),
+        snmp_community: (snmpCommunityInput?.value || "").trim(),
+        snmp_port: (snmpPortInput?.value || "").trim(),
+        snmp_mode: (snmpModeSelect?.value || "snmpv3").trim(),
+        snmp_v3_user: (snmpV3UserInput?.value || "").trim(),
+        snmp_v3_auth_protocol: (snmpV3AuthProtocol?.value || "none").trim(),
+        snmp_v3_auth_key: (snmpV3AuthKey?.value || "").trim(),
+        snmp_v3_priv_protocol: (snmpV3PrivProtocol?.value || "none").trim(),
+        snmp_v3_priv_key: (snmpV3PrivKey?.value || "").trim(),
+      };
+    };
+
+    const validateSnmpV3Payload = (payload, alertTarget, operationLabel) => {
+      const mode = (payload.snmp_mode || "snmpv3").toLowerCase();
+      if (mode !== "snmpv3") {
+        return true;
+      }
+      if (!payload.snmp_v3_user) {
+        setAlert(alertTarget, `SNMPv3 user is required for ${operationLabel}.`, "warning");
+        return false;
+      }
+      const authProtocol = (payload.snmp_v3_auth_protocol || "none").toLowerCase();
+      const privProtocol = (payload.snmp_v3_priv_protocol || "none").toLowerCase();
+      if (authProtocol !== "none" && !payload.snmp_v3_auth_key) {
+        setAlert(alertTarget, "SNMPv3 auth key is required when an auth protocol is selected.", "warning");
+        return false;
+      }
+      if (authProtocol === "none" && payload.snmp_v3_auth_key) {
+        setAlert(alertTarget, "SNMPv3 auth key was provided but auth protocol is set to none.", "warning");
+        return false;
+      }
+      if (privProtocol !== "none" && authProtocol === "none") {
+        setAlert(alertTarget, "SNMPv3 privacy protocol requires an auth protocol.", "warning");
+        return false;
+      }
+      if (privProtocol !== "none" && !payload.snmp_v3_priv_key) {
+        setAlert(alertTarget, "SNMPv3 privacy key is required when a privacy protocol is selected.", "warning");
+        return false;
+      }
+      if (privProtocol === "none" && payload.snmp_v3_priv_key) {
+        setAlert(alertTarget, "SNMPv3 privacy key was provided but privacy protocol is set to none.", "warning");
+        return false;
+      }
+      return true;
+    };
+
+    const updatePreviewField = (key, value) => {
+      const target = modal.querySelector(`[data-snmp-field="${key}"]`);
+      if (!target) return;
+      const display = value === null || value === undefined || value === "" ? "-" : String(value);
+      target.textContent = display;
+    };
+
+    const setPreviewInputValue = (key, value) => {
+      const target = modal.querySelector(`[data-snmp-preview-input="${key}"]`);
+      if (!target) return;
+      target.value = value === null || value === undefined ? "" : String(value);
+    };
+
+    const applySnmpPreview = (payload) => {
+      const fields = payload.fields || {};
+      updatePreviewField("hostname", fields.hostname);
+      updatePreviewField("ip_address", (snmpIpInput?.value || "").trim());
+      updatePreviewField("serial_number", fields.serial_number);
+      updatePreviewField("manufacturer", fields.manufacturer);
+      updatePreviewField("model", fields.model);
+      updatePreviewField("firmware_version", fields.firmware_version);
+      updatePreviewField("system_description", fields.system_description);
+      updatePreviewField("system_location", fields.system_location);
+      updatePreviewField("management_default_gateway", fields.management_default_gateway);
+      updatePreviewField("equipment_type", payload.equipment_type);
+      setPreviewInputValue("hostname", fields.hostname);
+      setPreviewInputValue("serial_number", fields.serial_number);
+      setPreviewInputValue("manufacturer", fields.manufacturer);
+      setPreviewInputValue("model", fields.model);
+      setPreviewInputValue("firmware_version", fields.firmware_version);
+      setPreviewInputValue("system_description", fields.system_description);
+      setPreviewInputValue("system_location", fields.system_location);
+      setPreviewInputValue("management_default_gateway", fields.management_default_gateway);
+    };
+
+    if (aliveSelect) {
+      aliveSelect.addEventListener("change", toggleManualSnmpFields);
+      toggleManualSnmpFields();
+    }
+
+    if (snmpModeSelect) {
+      snmpModeSelect.addEventListener("change", () => {
+        resetSnmpState();
+        toggleSnmpModeFields();
+      });
+      toggleSnmpModeFields();
+    }
+
+    if (snmpIpInput) {
+      snmpIpInput.addEventListener("input", () => {
+        resetSnmpState();
+        syncIpFields(snmpIpInput, manualIpInput);
+      });
+    }
+    if (snmpCommunityInput) {
+      snmpCommunityInput.addEventListener("input", resetSnmpState);
+    }
+    if (snmpPortInput) {
+      snmpPortInput.addEventListener("input", resetSnmpState);
+    }
+    if (snmpV3UserInput) {
+      snmpV3UserInput.addEventListener("input", resetSnmpState);
+    }
+    if (snmpV3AuthProtocol) {
+      snmpV3AuthProtocol.addEventListener("change", resetSnmpState);
+    }
+    if (snmpV3AuthKey) {
+      snmpV3AuthKey.addEventListener("input", resetSnmpState);
+    }
+    if (snmpV3PrivProtocol) {
+      snmpV3PrivProtocol.addEventListener("change", resetSnmpState);
+    }
+    if (snmpV3PrivKey) {
+      snmpV3PrivKey.addEventListener("input", resetSnmpState);
+    }
+    if (manualHostnameInput) {
+      manualHostnameInput.addEventListener("input", validateManualHostname);
+      manualHostnameInput.addEventListener("blur", validateManualHostname);
+    }
+    if (manualIpInput) {
+      manualIpInput.addEventListener("input", () => {
+        syncIpFields(manualIpInput, snmpIpInput);
+        validateManualIp();
+      });
+      manualIpInput.addEventListener("blur", validateManualIp);
+    }
+
+    stepContinueBtn?.addEventListener("click", () => {
+      const method = getSelectedMethod();
+      if (method === "manual") {
+        syncIpFields(snmpIpInput, manualIpInput);
+        setStep("manual");
+        return;
+      }
+      const mode = (snmpModeSelect?.value || "snmpv3").toLowerCase();
+      if (mode === "snmpv2" && snmpCommunityInput && !snmpCommunityInput.value) {
+        snmpCommunityInput.value = "public";
+      }
+      syncIpFields(manualIpInput, snmpIpInput);
+      setStep("snmp");
+    });
+
+    stepBackButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        const current = Object.entries(steps).find((entry) => entry[1] && !entry[1].classList.contains("d-none"));
+        if (!current) {
+          setStep("method");
+          return;
+        }
+        if (current[0] === "preview") {
+          setStep("snmp");
+        } else {
+          setStep("method");
+        }
+      });
+    });
+
+    snmpTestBtn?.addEventListener("click", () => {
+      const payload = gatherSnmpPayload();
+      clearAlert(snmpTestAlert);
+      clearAlert(snmpPreviewAlert);
+
+      if (!payload.ip_address) {
+        setAlert(snmpTestAlert, "IP address is required to test SNMP.", "warning");
+        return;
+      }
+      const mode = (payload.snmp_mode || "snmpv3").toLowerCase();
+      if (mode === "snmpv2" && !payload.snmp_community) {
+        setAlert(snmpTestAlert, "SNMP community is required for testing.", "warning");
+        return;
+      }
+      if (!validateSnmpV3Payload(payload, snmpTestAlert, "testing")) {
+        return;
+      }
+      snmpTestBtn.disabled = true;
+      snmpTestBtn.textContent = "Testing...";
+
+      fetch(form.dataset.snmpTestUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken || "",
+        },
+        body: JSON.stringify(payload),
+        credentials: "same-origin",
+      })
+        .then((response) => response.json())
+        .then((data) => {
+          if (!data?.ok) {
+            setAlert(snmpTestAlert, data?.error || "SNMP test failed.", "warning");
+            snmpTestOk = false;
+            snmpContinueBtn?.setAttribute("disabled", "disabled");
+            return;
+          }
+          const summary = data.summary || {};
+          const summaryText = summary.sysName
+            ? `SNMP test succeeded (${summary.sysName}).`
+            : "SNMP test succeeded.";
+          setAlert(snmpTestAlert, summaryText, "success");
+          snmpTestOk = true;
+          snmpContinueBtn?.removeAttribute("disabled");
+        })
+        .catch(() => {
+          setAlert(snmpTestAlert, "SNMP test failed.", "warning");
+          snmpTestOk = false;
+          snmpContinueBtn?.setAttribute("disabled", "disabled");
+        })
+        .finally(() => {
+          snmpTestBtn.disabled = false;
+          snmpTestBtn.textContent = "Test SNMP configuration";
+        });
+    });
+
+    snmpContinueBtn?.addEventListener("click", () => {
+      if (!snmpTestOk) return;
+      const payload = gatherSnmpPayload();
+      clearAlert(snmpPreviewAlert);
+
+      if (!payload.ip_address) {
+        setAlert(snmpPreviewAlert, "IP address is required for discovery.", "warning");
+        return;
+      }
+      const mode = (payload.snmp_mode || "snmpv3").toLowerCase();
+      if (mode === "snmpv2" && !payload.snmp_community) {
+        setAlert(snmpPreviewAlert, "SNMP community is required for discovery.", "warning");
+        return;
+      }
+      if (!validateSnmpV3Payload(payload, snmpPreviewAlert, "discovery")) {
+        return;
+      }
+
+      snmpContinueBtn.disabled = true;
+      snmpContinueBtn.textContent = "Discovering...";
+
+      fetch(form.dataset.snmpPreviewUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken || "",
+        },
+        body: JSON.stringify(payload),
+        credentials: "same-origin",
+      })
+        .then((response) => response.json())
+        .then((data) => {
+          if (!data?.ok) {
+            setAlert(snmpPreviewAlert, data?.error || "SNMP discovery failed.", "warning");
+            return;
+          }
+          applySnmpPreview(data);
+          if (Array.isArray(data.warnings) && data.warnings.length) {
+            setAlert(snmpPreviewAlert, data.warnings.join(" "), "warning");
+          }
+          setStep("preview");
+        })
+        .catch(() => {
+          setAlert(snmpPreviewAlert, "SNMP discovery failed.", "warning");
+        })
+        .finally(() => {
+          snmpContinueBtn.disabled = false;
+          snmpContinueBtn.textContent = "Add device";
+        });
+    });
+
+    snmpEnrollBtn?.addEventListener("click", () => {
+      clearAlert(snmpPreviewAlert);
+      const payload = gatherSnmpPayload();
+      const mode = (payload.snmp_mode || "snmpv3").toLowerCase();
+      if (mode === "snmpv2" && !payload.snmp_community) {
+        setAlert(snmpPreviewAlert, "SNMP community is required to enroll.", "warning");
+        return;
+      }
+      if (!validateSnmpV3Payload(payload, snmpPreviewAlert, "enrollment")) {
+        return;
+      }
+      snmpEnrollBtn.disabled = true;
+      snmpEnrollBtn.textContent = "Enrolling...";
+
+      const formData = new FormData(form);
+      const payloadIp = (snmpIpInput?.value || "").trim();
+      if (payloadIp) {
+        formData.set("snmp_ip_address", payloadIp);
+      }
+
+      fetch(form.dataset.snmpEnrollUrl, {
+        method: "POST",
+        headers: {
+          "X-CSRFToken": csrfToken || "",
+        },
+        body: formData,
+        credentials: "same-origin",
+      })
+        .then((response) => response.json())
+        .then((data) => {
+          if (!data?.ok) {
+            setAlert(snmpPreviewAlert, data?.error || "Device not added.", "warning");
+            return;
+          }
+          window.location.reload();
+        })
+        .catch(() => {
+          setAlert(snmpPreviewAlert, "Device not added.", "warning");
+        })
+        .finally(() => {
+          snmpEnrollBtn.disabled = false;
+          snmpEnrollBtn.textContent = "Confirm device enrolment";
+        });
+    });
+
+    form?.addEventListener("submit", (event) => {
+      const activeStep = Object.entries(steps).find(
+        ([, element]) => element && !element.classList.contains("d-none")
+      )?.[0];
+      if (activeStep !== "manual") {
+        return;
+      }
+      if (!validateManualFields()) {
+        event.preventDefault();
+        setStep("manual");
+      }
+    });
+
+    const activateManualStep = () => {
+      const manualMethod = modal.querySelector(
+        'input[name="onboard_method"][value="manual"]'
+      );
+      if (manualMethod) {
+        manualMethod.checked = true;
+      }
+      setStep("manual");
+      toggleManualSnmpFields();
+      validateManualFields();
+    };
+
+    modal.addEventListener("show.bs.modal", () => {
+      resetSnmpState();
+      toggleSnmpModeFields();
+      toggleManualSnmpFields();
+      if (hasServerErrors) {
+        activateManualStep();
+        return;
+      }
+      setStep("method");
+    });
+
+    if (hasServerErrors && window.bootstrap?.Modal) {
+      activateManualStep();
+      window.bootstrap.Modal.getOrCreateInstance(modal).show();
+    } else {
+      setStep("method");
+    }
+  })();
+</script>

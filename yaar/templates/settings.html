@@ -1,0 +1,841 @@
+{% extends 'base.html' %}
+{% block title %}Settings{% endblock %}
+{% block head %}
+<style nonce="{{ csp_nonce }}">
+  .settings-group {
+    margin-bottom: 1rem !important;
+  }
+
+  .settings-subsection {
+    display: block;
+    width: 100%;
+  }
+
+  .settings-subsection + .settings-subsection {
+    margin-top: 0.75rem;
+  }
+</style>
+{% endblock %}
+
+{% block main %}
+<div class="container" id="settingsPage" data-poller-status-url="{{ url_for('main.settings_poller_status') }}">
+  <div class="mb-4">
+    <h1 class="mb-1">Settings</h1>
+    <p class="text-muted mb-0">Sectioned administration for pollers, accounts, logging, and database operations.</p>
+  </div>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }} py-2" role="alert">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  <section id="global-settings" class="card shadow-sm settings-group">
+    <div class="card-header bg-light">
+      <h2 class="h5 mb-0">Global Settings</h2>
+    </div>
+    <div class="card-body">
+      <div class="row small">
+        <div class="col-12 col-md-4 mb-2"><strong>Server:</strong> <code>{{ server_host }}:{{ server_port }}</code></div>
+        <div class="col-12 col-md-4 mb-2"><strong>Timezone:</strong> <code>{{ timezone_name }}</code></div>
+        <div class="col-12 col-md-4 mb-2"><strong>Script Execution:</strong> {{ 'Enabled' if script_execution_enabled else 'Disabled' }}</div>
+        <div class="col-12 col-md-4 mb-2"><strong>Admins:</strong> {{ admin_user_count }}</div>
+        <div class="col-12 col-md-4 mb-2"><strong>Users:</strong> {{ standard_user_count }}</div>
+        <div class="col-12 col-md-4 mb-2"><strong>Broker:</strong> {{ broker_health.message }}</div>
+        <div class="col-12 col-md-4 mb-2"><strong>Poller Runtime:</strong> <span id="pollerRuntimeBadge" class="badge bg-{{ poller_runtime_status_class }}">{{ poller_runtime_status }}</span></div>
+        <div class="col-12 col-md-4 mb-2"><strong>Poller Config:</strong> <span id="pollerConfigBadge" class="badge bg-{{ poller_config_status_class }}">{{ poller_config_status }}</span></div>
+      </div>
+      <div class="small text-muted mt-1" id="pollerRuntimeDetail">{{ poller_runtime_status_detail }}</div>
+      <div class="small text-muted" id="pollerConfigDetail">{{ poller_config_detail }}</div>
+      <div id="pollerConfigProgressContainer" class="progress mt-2{% if not poller_config_progress_visible %} d-none{% endif %}" style="height: 1.1rem;">
+        <div
+          id="pollerConfigProgressBar"
+          class="progress-bar bg-{{ poller_config_progress_class }}{% if poller_config_progress_animated %} progress-bar-striped progress-bar-animated{% endif %}"
+          role="progressbar"
+          style="width: {{ poller_config_progress }}%;"
+          aria-valuenow="{{ poller_config_progress }}"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        ></div>
+      </div>
+      <div id="pollerUpdateRequiredAlert" class="alert alert-warning py-2 mt-3 mb-0{% if not poller_update_required %} d-none{% endif %}">
+        <i class="bi bi-exclamation-triangle me-2"></i><span id="pollerUpdateRequiredMessage">{{ poller_update_required_message }}</span>
+      </div>
+
+      <details class="script-details settings-subsection mt-2">
+        <summary><i class="bi bi-arrow-repeat me-2"></i>Service Control</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">Queue admin-only IPC commands for the separate poller process to pick up and apply without OS-level restart commands.</p>
+          <div class="row small mb-3">
+            <div class="col-12 col-md-6 mb-2">
+              <strong>Poller heartbeat:</strong>
+              <span id="pollerHeartbeatValue">{% if poller_runtime_heartbeat_at %}{{ poller_runtime_heartbeat_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC{% else %}Not seen{% endif %}</span>
+            </div>
+            <div class="col-12 col-md-6 mb-2">
+              <strong>Last IPC command:</strong>
+              <span id="pollerLastCommandValue">{% if latest_poller_command %}#{{ latest_poller_command.id }} ({{ latest_poller_command.action }}) - {{ latest_poller_command.status }}{% else %}None{% endif %}</span>
+            </div>
+          </div>
+          <form method="post" novalidate>
+            {{ service_form.csrf_token }}
+            {{ service_form.action(value='reload_config') }}
+            {{ service_form.submit(
+              class='btn btn-outline-primary',
+              value='Apply Poller Config Now'
+            ) }}
+          </form>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section id="pollers" class="card shadow-sm settings-group">
+    <div class="card-header bg-light">
+      <h2 class="h5 mb-0">Pollers</h2>
+    </div>
+    <div class="card-body">
+      <form method="post" novalidate>
+        {{ defaults_form.hidden_tag() }}
+
+        <details class="script-details settings-subsection">
+          <summary><i class="bi bi-sliders me-2"></i>General Poller Settings</summary>
+          <div class="script-details-body">
+            <p class="small text-muted mb-3">Worker, scheduler, and retry defaults that control poll execution flow.</p>
+            <div class="row g-3">
+              <div class="col-12 col-md-4">{{ defaults_form.poll_max_workers.label(class='form-label') }}{{ defaults_form.poll_max_workers(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.poll_global_max_concurrency.label(class='form-label') }}{{ defaults_form.poll_global_max_concurrency(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.poll_per_device_max_concurrency.label(class='form-label') }}{{ defaults_form.poll_per_device_max_concurrency(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.walk_scheduler_interval_seconds.label(class='form-label') }}{{ defaults_form.walk_scheduler_interval_seconds(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.db_write_retry_attempts.label(class='form-label') }}{{ defaults_form.db_write_retry_attempts(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.db_write_retry_delay_seconds.label(class='form-label') }}{{ defaults_form.db_write_retry_delay_seconds(class='form-control') }}</div>
+              <div class="col-12"><div class="form-check">{{ defaults_form.scheduler_enabled(class='form-check-input') }}{{ defaults_form.scheduler_enabled.label(class='form-check-label') }}</div></div>
+            </div>
+            <div class="mt-3">
+              <button type="submit" class="btn btn-primary" name="{{ defaults_form.submit.name }}" value="1" id="saveGeneralPollerSettingsBtn">Save General Poller Settings</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="script-details settings-subsection">
+          <summary><i class="bi bi-activity me-2"></i>Ping Settings</summary>
+          <div class="script-details-body">
+            <p class="small text-muted mb-3">Availability check timing and latency thresholds used for reachability monitoring.</p>
+            <div class="row g-3">
+              <div class="col-12 col-md-4">{{ defaults_form.ping_interval_seconds.label(class='form-label') }}{{ defaults_form.ping_interval_seconds(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.ping_timeout_seconds.label(class='form-label') }}{{ defaults_form.ping_timeout_seconds(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.latency_high_threshold_ms.label(class='form-label') }}{{ defaults_form.latency_high_threshold_ms(class='form-control') }}</div>
+            </div>
+            <div class="mt-3">
+              <button type="submit" class="btn btn-primary" name="{{ defaults_form.submit.name }}" value="1" id="savePingSettingsBtn">Save Ping Settings</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="script-details settings-subsection">
+          <summary><i class="bi bi-diagram-3 me-2"></i>SNMP Settings</summary>
+          <div class="script-details-body">
+            <p class="small text-muted mb-3">Core SNMP collection defaults, including scrape cadence, retention, and maintenance window.</p>
+            <div class="row g-3">
+              <div class="col-12 col-md-4">{{ defaults_form.scrape_interval_seconds.label(class='form-label') }}{{ defaults_form.scrape_interval_seconds(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.timeout_seconds.label(class='form-label') }}{{ defaults_form.timeout_seconds(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.retries.label(class='form-label') }}{{ defaults_form.retries(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.data_retention_days.label(class='form-label') }}{{ defaults_form.data_retention_days(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.data_max_gb.label(class='form-label') }}{{ defaults_form.data_max_gb(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.max_records.label(class='form-label') }}{{ defaults_form.max_records(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.maintenance_window_start.label(class='form-label') }}{{ defaults_form.maintenance_window_start(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.maintenance_window_end.label(class='form-label') }}{{ defaults_form.maintenance_window_end(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.maintenance_timezone.label(class='form-label') }}{{ defaults_form.maintenance_timezone(class='form-control') }}</div>
+            </div>
+            <div class="mt-3">
+              <button type="submit" class="btn btn-primary" name="{{ defaults_form.submit.name }}" value="1" id="saveSnmpSettingsBtn">Save SNMP Settings</button>
+            </div>
+            </form>
+
+            <details class="script-details settings-subsection mt-3">
+              <summary><i class="bi bi-gear-wide-connected me-2"></i>Advanced SNMP Settings</summary>
+              <div class="script-details-body">
+                <p class="small text-muted mb-3">Walk behavior and module settings for deeper SNMP discovery and MIB-based resolution.</p>
+                <form method="post" novalidate class="mb-4">
+                  {{ snmp_form.hidden_tag() }}
+                  <div class="row g-3">
+                    <div class="col-12"><div class="form-check">{{ snmp_form.walk_enabled(class='form-check-input') }}{{ snmp_form.walk_enabled.label(class='form-check-label') }}</div></div>
+                    <div class="col-12"><div class="form-check">{{ snmp_form.mib_resolution_enabled(class='form-check-input') }}{{ snmp_form.mib_resolution_enabled.label(class='form-check-label') }}</div></div>
+                    <div class="col-12">{{ snmp_form.mib_modules.label(class='form-label') }}{{ snmp_form.mib_modules(class='form-control') }}</div>
+                    <div class="col-12 col-md-6">{{ snmp_form.walk_retention_days.label(class='form-label') }}{{ snmp_form.walk_retention_days(class='form-control') }}</div>
+                    <div class="col-12 col-md-6">{{ snmp_form.walk_max_oids.label(class='form-label') }}{{ snmp_form.walk_max_oids(class='form-control') }}</div>
+                    <div class="col-12">{{ snmp_form.walk_root_oids.label(class='form-label') }}{{ snmp_form.walk_root_oids(class='form-control') }}</div>
+                  </div>
+                  <div class="mt-3">{{ snmp_form.submit(class='btn btn-primary') }}</div>
+                </form>
+
+                <details class="script-details settings-subsection mb-3">
+                  <summary><i class="bi bi-list-check me-2"></i>SNMP OID Profiles</summary>
+                  <div class="script-details-body">
+                    <p class="small text-muted mb-3">Reusable vendor profile mappings for sysObjectID matching and default telemetry OIDs.</p>
+                    <div class="d-flex justify-content-end mb-3">
+                      <button class="btn btn-sm btn-outline-secondary" type="button" id="newProfileBtn">New profile</button>
+                    </div>
+                    {% if profiles %}
+                      <div class="table-responsive mb-3">
+                        <table class="table table-sm table-striped align-middle">
+                          <thead class="table-dark"><tr><th>Name</th><th>Vendor</th><th>Prefix</th><th>Temp OID</th><th>Actions</th></tr></thead>
+                          <tbody>
+                            {% for profile in profiles %}
+                              <tr data-profile-id="{{ profile.id }}" data-profile-name="{{ profile.name }}" data-profile-vendor="{{ profile.vendor }}" data-profile-prefix="{{ profile.sysobjectid_prefix or '' }}" data-profile-temp="{{ profile.temperature_oid or '' }}" data-profile-oids="{{ profile_oids(profile.default_oids)|e }}">
+                                <td>{{ profile.name }}</td>
+                                <td>{{ profile.vendor }}</td>
+                                <td>{{ profile.sysobjectid_prefix or '-' }}</td>
+                                <td>{{ profile.temperature_oid or '-' }}</td>
+                                <td class="d-flex gap-1">
+                                  <button type="button" class="btn btn-sm btn-outline-primary profile-edit-btn">Edit</button>
+                                  <form method="post" action="{{ url_for('main.delete_snmp_profile', profile_id=profile.id) }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
+                                  </form>
+                                </td>
+                              </tr>
+                            {% endfor %}
+                          </tbody>
+                        </table>
+                      </div>
+                    {% endif %}
+
+                    <form method="post" id="profileForm" novalidate>
+                      {{ profile_form.hidden_tag() }}
+                      <div class="row g-3">
+                        <div class="col-12 col-md-4">{{ profile_form.name.label(class='form-label') }}{{ profile_form.name(class='form-control') }}</div>
+                        <div class="col-12 col-md-4">{{ profile_form.vendor.label(class='form-label') }}{{ profile_form.vendor(class='form-control') }}</div>
+                        <div class="col-12 col-md-4">{{ profile_form.sysobjectid_prefix.label(class='form-label') }}{{ profile_form.sysobjectid_prefix(class='form-control') }}</div>
+                        <div class="col-12 col-md-6">{{ profile_form.temperature_oid.label(class='form-label') }}{{ profile_form.temperature_oid(class='form-control') }}</div>
+                        <div class="col-12">{{ profile_form.default_oids.label(class='form-label') }}{{ profile_form.default_oids(class='form-control', rows='4') }}</div>
+                      </div>
+                      <div class="mt-3">{{ profile_form.submit(class='btn btn-primary') }}</div>
+                    </form>
+                  </div>
+                </details>
+
+                <details class="script-details settings-subsection">
+                  <summary><i class="bi bi-archive me-2"></i>MIB Library</summary>
+                  <div class="script-details-body">
+                    <p class="small text-muted mb-3">Manage uploaded MIB modules used to translate numeric OIDs into readable symbols.</p>
+                    <div class="mb-2 small">Storage path: <code>{{ mib_dir }}</code></div>
+                    {% if not mib_compiler_available %}<div class="alert alert-warning py-2">MIB compilation is unavailable (install <code>pysmi</code>).</div>{% endif %}
+                    <form method="post" enctype="multipart/form-data" novalidate class="mb-3">
+                      {{ mib_form.hidden_tag() }}
+                      <div class="row g-2">
+                        <div class="col-12 col-md-8">{{ mib_form.mib_file(class='form-control', disabled=not mib_compiler_available) }}</div>
+                        <div class="col-12 col-md-4">{{ mib_form.submit(class='btn btn-primary w-100', disabled=not mib_compiler_available) }}</div>
+                      </div>
+                    </form>
+                    {% if mib_files %}
+                      <div class="row g-2 align-items-center mb-3">
+                        <div class="col-12 col-md-6">
+                          <input type="search" id="mibSearchInput" class="form-control form-control-sm" placeholder="Search MIB files">
+                        </div>
+                        <div class="col-12 col-md-6 text-md-end">
+                          <small class="text-muted" id="mibTableSummary"></small>
+                        </div>
+                      </div>
+                      <div class="table-responsive">
+                        <table class="table table-sm table-striped mb-0" id="mibTable">
+                          <thead class="table-dark"><tr><th>File</th><th>Size</th></tr></thead>
+                          <tbody>
+                            {% for mib in mib_files %}
+                              <tr data-mib-row><td>{{ mib.name }}</td><td>{{ mib.size_display }}</td></tr>
+                            {% endfor %}
+                            <tr id="mibNoResultsRow" class="d-none"><td colspan="2" class="text-center text-muted py-3">No matching MIB files found.</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <div class="d-flex justify-content-between align-items-center mt-3">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="mibPrevPageBtn">Previous</button>
+                        <small class="text-muted" id="mibPageInfo"></small>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="mibNextPageBtn">Next</button>
+                      </div>
+                    {% else %}
+                      <p class="text-muted mb-0">No MIB files uploaded yet.</p>
+                    {% endif %}
+                  </div>
+                </details>
+              </div>
+            </details>
+          </div>
+        </details>
+    </div>
+  </section>
+
+  <section id="account-management" class="card shadow-sm settings-group">
+    <div class="card-header bg-light">
+      <h2 class="h5 mb-0">Account Management</h2>
+    </div>
+    <div class="card-body">
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-people me-2"></i>User Management</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">Create and maintain local platform accounts, role assignments, and access lifecycle.</p>
+          <div class="table-responsive mb-3">
+            <table class="table table-sm table-striped align-middle">
+              <thead class="table-dark"><tr><th>Username</th><th>Email</th><th>Role</th><th>Actions</th></tr></thead>
+              <tbody>
+                {% for user in users %}
+                  <tr>
+                    <td>{{ user.username }}</td>
+                    <td>{{ user.email }}</td>
+                    <td>{{ 'Admin' if user.is_admin else 'User' }}</td>
+                    <td>
+                      <form method="post" action="{{ url_for('main.delete_user', user_id=user.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
+                      </form>
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+
+          <form method="post" novalidate>
+            {{ user_form.hidden_tag() }}
+            <div class="row g-3">
+              <div class="col-12 col-md-4">{{ user_form.username.label(class='form-label') }}{{ user_form.username(class='form-control', autocomplete='username') }}{% if user_form.username.errors %}<div class='text-danger small'>{{ user_form.username.errors[0] }}</div>{% endif %}</div>
+              <div class="col-12 col-md-4">{{ user_form.email.label(class='form-label') }}{{ user_form.email(class='form-control', autocomplete='email') }}{% if user_form.email.errors %}<div class='text-danger small'>{{ user_form.email.errors[0] }}</div>{% endif %}</div>
+              <div class="col-12 col-md-4">{{ user_form.password.label(class='form-label') }}{{ user_form.password(class='form-control', autocomplete='new-password', minlength='12') }}{% if user_form.password.errors %}<div class='text-danger small'>{{ user_form.password.errors[0] }}</div>{% endif %}</div>
+              <div class="col-12 col-md-4">{{ user_form.confirm_password.label(class='form-label') }}{{ user_form.confirm_password(class='form-control', autocomplete='new-password', minlength='12') }}{% if user_form.confirm_password.errors %}<div class='text-danger small'>{{ user_form.confirm_password.errors[0] }}</div>{% endif %}</div>
+              <div class="col-12"><div class="form-check">{{ user_form.is_admin(class='form-check-input') }}{{ user_form.is_admin.label(class='form-check-label') }}</div></div>
+            </div>
+            <div class="form-text mt-2">{{ password_policy_message }}</div>
+            <div class="mt-3">{{ user_form.submit(class='btn btn-primary') }}</div>
+          </form>
+        </div>
+      </details>
+
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-shield-lock me-2"></i>Password Management</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">Administrative password reset workflow for account recovery and credential rotation.</p>
+          <p class="small text-muted">Admin-only password reset. Standard users can update their own password from Profile.</p>
+          <div class="alert alert-info py-2">Policy: {{ password_policy_message }}</div>
+          <form method="post" novalidate>
+            {{ password_form.hidden_tag() }}
+            <div class="mb-3">{{ password_form.user_id.label(class='form-label') }}{{ password_form.user_id(class='form-select') }}{% if password_form.user_id.errors %}<div class='text-danger small'>{{ password_form.user_id.errors[0] }}</div>{% endif %}</div>
+            <div class="mb-3">{{ password_form.password.label(class='form-label') }}{{ password_form.password(class='form-control', autocomplete='new-password', minlength='12') }}{% if password_form.password.errors %}<div class='text-danger small'>{{ password_form.password.errors[0] }}</div>{% endif %}</div>
+            <div class="mb-3">{{ password_form.confirm_password.label(class='form-label') }}{{ password_form.confirm_password(class='form-control', autocomplete='new-password', minlength='12') }}{% if password_form.confirm_password.errors %}<div class='text-danger small'>{{ password_form.confirm_password.errors[0] }}</div>{% endif %}</div>
+            {{ password_form.submit(class='btn btn-primary') }}
+          </form>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section id="security" class="card shadow-sm settings-group">
+    <div class="card-header bg-light">
+      <h2 class="h5 mb-0">Security</h2>
+    </div>
+    <div class="card-body">
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-key me-2"></i>SSH Host Key Approvals</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">
+            Maintain a pending/approved/rejected lifecycle for device SSH host keys.
+          </p>
+          <form method="post" action="{{ url_for('main.enroll_ssh_host_key') }}" novalidate class="mb-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="row g-2">
+              <div class="col-12 col-md-4">
+                <label class="form-label">Hostname</label>
+                <input type="text" class="form-control" name="hostname" required placeholder="router-1.example.local">
+              </div>
+              <div class="col-12 col-md-2">
+                <label class="form-label">Port</label>
+                <input type="number" class="form-control" name="port" min="1" max="65535" value="22">
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label">Public key</label>
+                <input type="text" class="form-control" name="public_key" required placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA...">
+              </div>
+              <div class="col-12 col-md-9">
+                <label class="form-label">Comment (optional)</label>
+                <input type="text" class="form-control" name="comment" maxlength="255" placeholder="Change ticket or onboarding note">
+              </div>
+              <div class="col-12 col-md-3 d-flex align-items-end">
+                <button type="submit" class="btn btn-primary w-100">Enroll Host Key</button>
+              </div>
+            </div>
+          </form>
+
+          {% if ssh_host_keys %}
+            <div class="table-responsive">
+              <table class="table table-sm table-striped align-middle mb-0">
+                <thead class="table-dark">
+                  <tr>
+                    <th>Host</th>
+                    <th>Status</th>
+                    <th>Fingerprint</th>
+                    <th>Seen</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for host_key in ssh_host_keys %}
+                    <tr>
+                      <td>
+                        <div class="fw-semibold">{{ host_key.hostname }}:{{ host_key.port }}</div>
+                        <div class="small text-muted">{{ host_key.key_type }}</div>
+                      </td>
+                      <td>
+                        {% if host_key.status == 'approved' %}
+                          <span class="badge text-bg-success">Approved</span>
+                        {% elif host_key.status == 'rejected' %}
+                          <span class="badge text-bg-danger">Rejected</span>
+                        {% else %}
+                          <span class="badge text-bg-warning">Pending</span>
+                        {% endif %}
+                      </td>
+                      <td><code>{{ host_key.fingerprint_sha256 }}</code></td>
+                      <td class="small">
+                        First: {{ host_key.first_seen_at.strftime('%Y-%m-%d %H:%M') if host_key.first_seen_at else '-' }}<br>
+                        Last: {{ host_key.last_seen_at.strftime('%Y-%m-%d %H:%M') if host_key.last_seen_at else '-' }}
+                      </td>
+                      <td class="d-flex gap-1">
+                        {% if host_key.status != 'approved' %}
+                          <form method="post" action="{{ url_for('main.approve_ssh_host_key', host_key_id=host_key.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-sm btn-outline-success">Approve</button>
+                          </form>
+                        {% endif %}
+                        {% if host_key.status != 'rejected' %}
+                          <form method="post" action="{{ url_for('main.reject_ssh_host_key', host_key_id=host_key.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+                          </form>
+                        {% endif %}
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <p class="text-muted mb-0">No SSH host keys enrolled yet.</p>
+          {% endif %}
+        </div>
+      </details>
+
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-arrow-repeat me-2"></i>Secret Rotation Workflow</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-2">
+            Policy threshold: {{ secret_rotation_days }} day(s).
+            Stale active secrets: {{ secret_rotation_summary.total_stale }}.
+          </p>
+          <div class="small text-muted mb-3">
+            SNMPv2: {{ secret_rotation_summary.stale_snmp_community }} |
+            SNMPv3 auth: {{ secret_rotation_summary.stale_snmpv3_auth }} |
+            SNMPv3 privacy: {{ secret_rotation_summary.stale_snmpv3_priv }}
+          </div>
+          <form method="post" action="{{ url_for('main.rotate_device_secret_route') }}" novalidate>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="row g-2">
+              <div class="col-12 col-md-4">
+                <label class="form-label">Device</label>
+                <select class="form-select" name="device_id" required>
+                  <option value="">Select device</option>
+                  {% for device in secret_rotation_devices %}
+                    <option value="{{ device.id }}">{{ device.hostname }} ({{ device.ip_address }})</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-12 col-md-3">
+                <label class="form-label">Secret Type</label>
+                <select class="form-select" name="secret_type" required>
+                  {% for secret_type in secret_rotation_types %}
+                    <option value="{{ secret_type }}">{{ secret_type }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-12 col-md-3">
+                <label class="form-label">New Secret</label>
+                <input type="password" class="form-control" name="new_secret" autocomplete="new-password" required>
+              </div>
+              <div class="col-12 col-md-2">
+                <label class="form-label">Reason</label>
+                <input type="text" class="form-control" name="reason" maxlength="255" placeholder="Optional">
+              </div>
+            </div>
+            <div class="mt-3">
+              <button type="submit" class="btn btn-primary">Rotate Secret</button>
+            </div>
+          </form>
+        </div>
+      </details>
+
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-journal-text me-2"></i>Audit Policy</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-2">
+            Audit events are append-only and immutable in application workflows.
+          </p>
+          <div class="small">
+            <div><strong>Retention target:</strong> {{ audit_retention_days }} day(s)</div>
+            <div><strong>Archive path:</strong> <code>{{ audit_archive_path }}</code></div>
+            <div><strong>Events due for archive:</strong> {{ audit_archive_due_count }}</div>
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section id="logging" class="card shadow-sm settings-group">
+    <div class="card-header bg-light">
+      <h2 class="h5 mb-0">Logging</h2>
+    </div>
+    <div class="card-body">
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-file-earmark-text me-2"></i>Log File Configuration</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">Define logging level, destination file, and formatting for application log output.</p>
+          <form method="post" novalidate>
+            {{ logging_form.hidden_tag() }}
+            <div class="row g-3">
+              <div class="col-12 col-md-4">{{ logging_form.level.label(class='form-label') }}{{ logging_form.level(class='form-select') }}</div>
+              <div class="col-12 col-md-8">{{ logging_form.file.label(class='form-label') }}{{ logging_form.file(class='form-control', placeholder='instance/yaar.log') }}</div>
+              <div class="col-12">{{ logging_form.format.label(class='form-label') }}{{ logging_form.format(class='form-control') }}</div>
+              <div class="col-12">{{ logging_form.date_format.label(class='form-label') }}{{ logging_form.date_format(class='form-control') }}</div>
+            </div>
+            <div class="mt-3">{{ logging_form.submit(class='btn btn-primary') }}</div>
+          </form>
+        </div>
+      </details>
+
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-terminal me-2"></i>Log Viewer (Socket)</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">On-demand live view of recent log lines streamed from the server socket endpoint.</p>
+          <div class="small mb-2">Path: <code>{{ log_file_path or 'Not configured' }}</code></div>
+          <div class="small mb-2">Status: {{ 'Found' if log_file_exists else 'Not found' }} | Size: {{ log_file_size_display }}</div>
+          <div class="d-flex gap-2 align-items-center mb-2">
+            <label class="form-label mb-0" for="logLineCount">Lines</label>
+            <select id="logLineCount" class="form-select form-select-sm w-auto">
+              <option value="100">100</option>
+              <option value="250" selected>250</option>
+              <option value="400">400</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-outline-primary" id="loadLogsBtn">Load logs</button>
+          </div>
+          <pre id="logViewerOutput" class="bg-dark text-light p-3 rounded small mb-0" style="min-height: 250px; max-height: 420px; overflow: auto;">Click "Load logs" to fetch recent entries.</pre>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section id="database" class="card shadow-sm settings-group">
+    <div class="card-header bg-light">
+      <h2 class="h5 mb-0">Database</h2>
+    </div>
+    <div class="card-body">
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-database me-2"></i>Database Backup</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">Create snapshot backups and review stored backup artifacts with size and timestamp.</p>
+          <div class="small mb-2">Path: <code>{{ database_path or 'Non-SQLite database' }}</code></div>
+          <div class="small mb-2">Status: {{ 'Available' if database_exists else 'Unavailable' }} | Size: {{ database_size_display }}</div>
+          <form method="post" novalidate class="mb-3">
+            {{ db_backup_form.hidden_tag() }}
+            {{ db_backup_form.submit(class='btn btn-primary') }}
+          </form>
+          {% if database_backups %}
+            <div class="table-responsive">
+              <table class="table table-sm table-striped mb-0">
+                <thead class="table-dark"><tr><th>Backup file</th><th>Size</th><th>Created</th></tr></thead>
+                <tbody>
+                  {% for backup in database_backups %}
+                    <tr><td>{{ backup.name }}</td><td>{{ backup.size_display }}</td><td>{{ backup.updated }}</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <p class="text-muted mb-0">No backups created yet.</p>
+          {% endif %}
+        </div>
+      </details>
+
+      <details class="script-details settings-subsection">
+        <summary><i class="bi bi-arrow-clockwise me-2"></i>Database Cleanup</summary>
+        <div class="script-details-body">
+          <p class="small text-muted mb-3">Run maintenance operations to compact SQLite data and optimize on-disk storage.</p>
+          <p class="small text-muted">Runs SQLite WAL checkpoint and VACUUM.</p>
+          <form method="post" novalidate>
+            {{ db_cleanup_form.hidden_tag() }}
+            {{ db_cleanup_form.submit(class='btn btn-outline-danger') }}
+          </form>
+        </div>
+      </details>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block code %}
+<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
+<script nonce="{{ csp_nonce }}">
+(() => {
+  const settingsPage = document.getElementById("settingsPage");
+  const pollerStatusUrl = settingsPage ? settingsPage.dataset.pollerStatusUrl : "";
+  const profileForm = document.getElementById("profileForm");
+  const newBtn = document.getElementById("newProfileBtn");
+  const editButtons = document.querySelectorAll(".profile-edit-btn");
+  const mibTable = document.getElementById("mibTable");
+  const mibSearchInput = document.getElementById("mibSearchInput");
+  const mibTableSummary = document.getElementById("mibTableSummary");
+  const mibPageInfo = document.getElementById("mibPageInfo");
+  const mibPrevPageBtn = document.getElementById("mibPrevPageBtn");
+  const mibNextPageBtn = document.getElementById("mibNextPageBtn");
+  const loadLogsBtn = document.getElementById("loadLogsBtn");
+  const logLineCount = document.getElementById("logLineCount");
+  const logViewerOutput = document.getElementById("logViewerOutput");
+  const pollerRuntimeBadge = document.getElementById("pollerRuntimeBadge");
+  const pollerConfigBadge = document.getElementById("pollerConfigBadge");
+  const pollerRuntimeDetail = document.getElementById("pollerRuntimeDetail");
+  const pollerConfigDetail = document.getElementById("pollerConfigDetail");
+  const pollerConfigProgressContainer = document.getElementById("pollerConfigProgressContainer");
+  const pollerConfigProgressBar = document.getElementById("pollerConfigProgressBar");
+  const pollerUpdateRequiredAlert = document.getElementById("pollerUpdateRequiredAlert");
+  const pollerUpdateRequiredMessage = document.getElementById("pollerUpdateRequiredMessage");
+  const pollerHeartbeatValue = document.getElementById("pollerHeartbeatValue");
+  const pollerLastCommandValue = document.getElementById("pollerLastCommandValue");
+  let hadActivePollerUpdate = false;
+  let pollerProgressHideAfterMs = 0;
+
+  const setBadgeClass = (el, cls) => {
+    if (!el) return;
+    el.className = `badge bg-${cls || "secondary"}`;
+  };
+
+  const setProgressBarState = (bar, payload) => {
+    if (!bar || !payload) return;
+    const progress = Number.parseInt(payload.poller_config_progress, 10) || 0;
+    const color = payload.poller_config_progress_class || "secondary";
+    const animated = Boolean(payload.poller_config_progress_animated);
+    bar.className = `progress-bar bg-${color}`;
+    if (animated) {
+      bar.classList.add("progress-bar-striped", "progress-bar-animated");
+    }
+    bar.style.width = `${Math.max(0, Math.min(100, progress))}%`;
+    bar.setAttribute("aria-valuenow", String(progress));
+    bar.textContent = payload.poller_config_synced ? "Synced" : "Not Synced";
+  };
+
+  const updatePollerStatusUi = (payload) => {
+    if (!payload || payload.ok !== true) return;
+    if (pollerRuntimeBadge) {
+      setBadgeClass(pollerRuntimeBadge, payload.poller_runtime_status_class);
+      pollerRuntimeBadge.textContent = payload.poller_runtime_status || "Unknown";
+    }
+    if (pollerConfigBadge) {
+      setBadgeClass(pollerConfigBadge, payload.poller_config_status_class);
+      pollerConfigBadge.textContent = payload.poller_config_status || "Unknown";
+    }
+    if (pollerRuntimeDetail) {
+      pollerRuntimeDetail.textContent = payload.poller_runtime_status_detail || "";
+    }
+    if (pollerConfigDetail) {
+      pollerConfigDetail.textContent = payload.poller_config_detail || "";
+    }
+    setProgressBarState(pollerConfigProgressBar, payload);
+    const updateRequired = Boolean(payload.poller_update_required);
+    if (pollerConfigProgressContainer) {
+      const nowMs = Date.now();
+      let showProgress = false;
+      if (updateRequired) {
+        hadActivePollerUpdate = true;
+        pollerProgressHideAfterMs = 0;
+        showProgress = true;
+      } else if (hadActivePollerUpdate) {
+        if (!pollerProgressHideAfterMs) {
+          pollerProgressHideAfterMs = nowMs + 10000;
+        }
+        if (nowMs < pollerProgressHideAfterMs) {
+          showProgress = true;
+        } else {
+          hadActivePollerUpdate = false;
+          pollerProgressHideAfterMs = 0;
+          showProgress = false;
+        }
+      }
+      pollerConfigProgressContainer.classList.toggle(
+        "d-none",
+        !showProgress,
+      );
+    }
+    if (pollerUpdateRequiredAlert) {
+      pollerUpdateRequiredAlert.classList.toggle("d-none", !updateRequired);
+    }
+    if (pollerUpdateRequiredMessage) {
+      pollerUpdateRequiredMessage.textContent = payload.poller_update_required_message || "";
+    }
+    if (pollerHeartbeatValue) {
+      pollerHeartbeatValue.textContent = payload.poller_runtime_heartbeat_at
+        ? `${payload.poller_runtime_heartbeat_at} UTC`
+        : "Not seen";
+    }
+    if (pollerLastCommandValue) {
+      if (payload.latest_poller_command) {
+        const cmd = payload.latest_poller_command;
+        pollerLastCommandValue.textContent = `#${cmd.id} (${cmd.action}) - ${cmd.status}`;
+      } else {
+        pollerLastCommandValue.textContent = "None";
+      }
+    }
+  };
+
+  if (pollerStatusUrl) {
+    const refreshPollerStatus = async () => {
+      try {
+        const response = await fetch(pollerStatusUrl, {
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!response.ok) return;
+        const payload = await response.json();
+        updatePollerStatusUi(payload);
+      } catch (_err) {
+        // Ignore transient polling failures.
+      }
+    };
+    refreshPollerStatus();
+    setInterval(refreshPollerStatus, 4000);
+  }
+
+  const setField = (name, value) => {
+    if (!profileForm) return;
+    const field = profileForm.querySelector(`[name="profile-${name}"]`);
+    if (field) field.value = value || "";
+  };
+
+  if (newBtn) {
+    newBtn.addEventListener("click", () => {
+      setField("profile_id", "");
+      setField("name", "");
+      setField("vendor", "");
+      setField("sysobjectid_prefix", "");
+      setField("temperature_oid", "");
+      setField("default_oids", "");
+    });
+  }
+
+  editButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const row = btn.closest("tr");
+      if (!row) return;
+      setField("profile_id", row.dataset.profileId);
+      setField("name", row.dataset.profileName);
+      setField("vendor", row.dataset.profileVendor);
+      setField("sysobjectid_prefix", row.dataset.profilePrefix);
+      setField("temperature_oid", row.dataset.profileTemp);
+      setField("default_oids", row.dataset.profileOids);
+      profileForm.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+
+  if (mibTable && mibSearchInput && mibTableSummary && mibPageInfo && mibPrevPageBtn && mibNextPageBtn) {
+    const rowsPerPage = 5;
+    const mibRows = Array.from(mibTable.querySelectorAll("tbody tr[data-mib-row]"));
+    const noResultsRow = document.getElementById("mibNoResultsRow");
+    let currentPage = 1;
+
+    const getFilteredRows = () => {
+      const query = mibSearchInput.value.trim().toLowerCase();
+      if (!query) return mibRows;
+      return mibRows.filter((row) => row.textContent.toLowerCase().includes(query));
+    };
+
+    const renderMibRows = () => {
+      const filteredRows = getFilteredRows();
+      const totalRows = filteredRows.length;
+      const totalPages = totalRows > 0 ? Math.ceil(totalRows / rowsPerPage) : 1;
+      if (currentPage > totalPages) {
+        currentPage = totalPages;
+      }
+      const startIndex = (currentPage - 1) * rowsPerPage;
+      const endIndex = startIndex + rowsPerPage;
+
+      mibRows.forEach((row) => row.classList.add("d-none"));
+      filteredRows.slice(startIndex, endIndex).forEach((row) => row.classList.remove("d-none"));
+
+      if (noResultsRow) {
+        noResultsRow.classList.toggle("d-none", totalRows !== 0);
+      }
+
+      mibPrevPageBtn.disabled = totalRows === 0 || currentPage <= 1;
+      mibNextPageBtn.disabled = totalRows === 0 || currentPage >= totalPages;
+
+      if (totalRows === 0) {
+        mibPageInfo.textContent = "Page 0 of 0";
+        mibTableSummary.textContent = "0 matching files";
+        return;
+      }
+
+      const firstRow = startIndex + 1;
+      const lastRow = Math.min(endIndex, totalRows);
+      mibPageInfo.textContent = `Page ${currentPage} of ${totalPages}`;
+      mibTableSummary.textContent = `Showing ${firstRow}-${lastRow} of ${totalRows} matching files`;
+    };
+
+    mibSearchInput.addEventListener("input", () => {
+      currentPage = 1;
+      renderMibRows();
+    });
+
+    mibPrevPageBtn.addEventListener("click", () => {
+      if (currentPage <= 1) return;
+      currentPage -= 1;
+      renderMibRows();
+    });
+
+    mibNextPageBtn.addEventListener("click", () => {
+      currentPage += 1;
+      renderMibRows();
+    });
+
+    renderMibRows();
+  }
+
+  if (loadLogsBtn && logLineCount && logViewerOutput) {
+    let logSocket = null;
+
+    const ensureSocket = () => {
+      if (logSocket) return logSocket;
+      if (typeof io !== "function") {
+        logViewerOutput.textContent = "Socket client failed to load.";
+        return null;
+      }
+      logSocket = io();
+      logSocket.on("log_chunk", (payload) => {
+        if (!payload || !payload.ok) {
+          const errorMessage = payload && payload.error ? payload.error : "Failed to read logs.";
+          logViewerOutput.textContent = errorMessage;
+          return;
+        }
+        const lines = Array.isArray(payload.lines) ? payload.lines : [];
+        logViewerOutput.textContent = lines.length ? lines.join("\n") : "No log lines available.";
+        logViewerOutput.scrollTop = logViewerOutput.scrollHeight;
+      });
+      return logSocket;
+    };
+
+    loadLogsBtn.addEventListener("click", () => {
+      const socket = ensureSocket();
+      if (!socket) return;
+      const lines = Number.parseInt(logLineCount.value, 10) || 250;
+      logViewerOutput.textContent = "Loading logs...";
+      socket.emit("request_logs", { lines });
+    });
+  }
+})();
+</script>
+{% endblock %}
+

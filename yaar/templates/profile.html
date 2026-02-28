@@ -1,0 +1,115 @@
+{% extends 'base.html' %}
+{% block title %}Profile{% endblock %}
+
+{% block main %}
+    <div class="container">
+        <div class="row g-4">
+            <div class="col-12 col-lg-8">
+                <div class="card shadow-sm">
+                    <div class="card-body">
+                        <h1 class="h4 mb-3">Profile</h1>
+
+                        {% with messages = get_flashed_messages(with_categories=true) %}
+                            {% if messages %}
+                                {% for category, message in messages %}
+                                    <div class="alert alert-{{ category }} py-2" role="alert">
+                                        {{ message }}
+                                    </div>
+                                {% endfor %}
+                            {% endif %}
+                        {% endwith %}
+
+                        <form method="post" enctype="multipart/form-data" novalidate>
+                            {{ form.hidden_tag() }}
+
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    {{ form.first_name.label(class="form-label") }}
+                                    {{ form.first_name(class="form-control", placeholder="First name", autocomplete="given-name") }}
+                                    {% if form.first_name.errors %}
+                                        <div class="text-danger small">{{ form.first_name.errors[0] }}</div>
+                                    {% endif %}
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    {{ form.last_name.label(class="form-label") }}
+                                    {{ form.last_name(class="form-control", placeholder="Last name", autocomplete="family-name") }}
+                                    {% if form.last_name.errors %}
+                                        <div class="text-danger small">{{ form.last_name.errors[0] }}</div>
+                                    {% endif %}
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                {{ form.team.label(class="form-label") }}
+                                {{ form.team(class="form-control", placeholder="Team") }}
+                                {% if form.team.errors %}
+                                    <div class="text-danger small">{{ form.team.errors[0] }}</div>
+                                {% endif %}
+                            </div>
+
+                            <hr class="my-4">
+
+                            <h2 class="h6">Change password</h2>
+                            <p class="text-muted small mb-3">Leave blank to keep your current password.</p>
+
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    {{ form.current_password.label(class="form-label") }}
+                                    {{ form.current_password(class="form-control", autocomplete="current-password") }}
+                                    {% if form.current_password.errors %}
+                                        <div class="text-danger small">{{ form.current_password.errors[0] }}</div>
+                                    {% endif %}
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    {{ form.new_password.label(class="form-label") }}
+                                    {{ form.new_password(class="form-control", autocomplete="new-password") }}
+                                    {% if form.new_password.errors %}
+                                        <div class="text-danger small">{{ form.new_password.errors[0] }}</div>
+                                    {% endif %}
+                                </div>
+                                <div class="col-md-6 mb-3">
+                                    {{ form.confirm_password.label(class="form-label") }}
+                                    {{ form.confirm_password(class="form-control", autocomplete="new-password") }}
+                                    {% if form.confirm_password.errors %}
+                                        <div class="text-danger small">{{ form.confirm_password.errors[0] }}</div>
+                                    {% endif %}
+                                </div>
+                            </div>
+
+                            <hr class="my-4">
+
+                            <div class="mb-3">
+                                {{ form.profile_image.label(class="form-label") }}
+                                {{ form.profile_image(class="form-control") }}
+                                <div class="form-text">PNG, JPG, or GIF.</div>
+                                {% if form.profile_image.errors %}
+                                    <div class="text-danger small">{{ form.profile_image.errors[0] }}</div>
+                                {% endif %}
+                            </div>
+
+                            {{ form.submit(class="btn btn-primary") }}
+                        </form>
+                    </div>
+                </div>
+            </div>
+            <div class="col-12 col-lg-4">
+                <div class="card shadow-sm">
+                    <div class="card-body text-center">
+                        <img src="{{ profile_image_url(current_user.profile_image) }}" alt="Profile picture" width="120" height="120" class="rounded-circle mb-3">
+                        <h2 class="h6 mb-1">{{ current_user.username }}</h2>
+                        <p class="text-muted small mb-2">{{ current_user.email }}</p>
+                        <span class="badge bg-secondary mb-3">{{ "Admin" if current_user.is_admin else "User" }}</span>
+                        <dl class="text-start small">
+                            <dt>First name</dt>
+                            <dd>{{ current_user.first_name or "None" }}</dd>
+                            <dt>Last name</dt>
+                            <dd>{{ current_user.last_name or "None" }}</dd>
+                            <dt>Team</dt>
+                            <dd>{{ current_user.team or "None" }}</dd>
+                        </dl>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+{% endblock %}

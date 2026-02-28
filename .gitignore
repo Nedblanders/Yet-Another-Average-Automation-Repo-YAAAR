@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+
+# Test/cache/tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment and local overrides
+.env
+.env.*
+*.local
+Config.local.ini
+
+# App runtime data
+instance/
+!instance/.gitkeep
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+
+# Local user uploads
+yaar/static/IMG/profiles/user_*
+
+# Editor/OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

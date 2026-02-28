@@ -1,0 +1,232 @@
+# SNMP MIB module (CISCO-FIREPOWER-NOTIFS-MIB) expressed in pysnmp data model.
+#
+# This Python module is designed to be imported and executed by the
+# pysnmp library.
+#
+# See https://www.pysnmp.com/pysnmp for further information.
+#
+# Notes
+# -----
+# ASN.1 source file://C:\Users\carso\OneDrive\Documents\dev\yaar\mibs\CISCO-FIREPOWER-NOTIFS-MIB.my
+# Produced by pysmi-1.6.2 at Wed Jan  7 18:26:43 2026
+# On host DESKTOP-8D68KPO platform Windows version 11 by user carso
+# Using Python version 3.13.7 (tags/v3.13.7:bcee1c3, Aug 14 2025, 14:15:11) [MSC v.1944 64 bit (AMD64)]
+
+if 'mibBuilder' not in globals():
+    import sys
+
+    sys.stderr.write(__doc__)
+    sys.exit(1)
+
+# Import base ASN.1 objects even if this MIB does not use it
+
+(Integer,
+ OctetString,
+ ObjectIdentifier) = mibBuilder.importSymbols(
+    "ASN1",
+    "Integer",
+    "OctetString",
+    "ObjectIdentifier")
+
+(NamedValues,) = mibBuilder.importSymbols(
+    "ASN1-ENUMERATION",
+    "NamedValues")
+(ConstraintsIntersection,
+ ConstraintsUnion,
+ SingleValueConstraint,
+ ValueRangeConstraint,
+ ValueSizeConstraint) = mibBuilder.importSymbols(
+    "ASN1-REFINEMENT",
+    "ConstraintsIntersection",
+    "ConstraintsUnion",
+    "SingleValueConstraint",
+    "ValueRangeConstraint",
+    "ValueSizeConstraint")
+
+# Import SMI symbols from the MIBs this MIB depends on
+
+(cfprFaultInstAffectedObjectDn,
+ cfprFaultInstAffectedObjectId,
+ cfprFaultInstCause,
+ cfprFaultInstCode,
+ cfprFaultInstCreated,
+ cfprFaultInstDescr,
+ cfprFaultInstId,
+ cfprFaultInstInstanceId,
+ cfprFaultInstLastTransition,
+ cfprFaultInstOccur,
+ cfprFaultInstSeverity,
+ cfprFaultInstType) = mibBuilder.importSymbols(
+    "CISCO-FIREPOWER-FAULT-MIB",
+    "cfprFaultInstAffectedObjectDn",
+    "cfprFaultInstAffectedObjectId",
+    "cfprFaultInstCause",
+    "cfprFaultInstCode",
+    "cfprFaultInstCreated",
+    "cfprFaultInstDescr",
+    "cfprFaultInstId",
+    "cfprFaultInstInstanceId",
+    "cfprFaultInstLastTransition",
+    "cfprFaultInstOccur",
+    "cfprFaultInstSeverity",
+    "cfprFaultInstType")
+
+(ciscoFirepowerMIB,) = mibBuilder.importSymbols(
+    "CISCO-FIREPOWER-MIB",
+    "ciscoFirepowerMIB")
+
+(ciscoMgmt,) = mibBuilder.importSymbols(
+    "CISCO-SMI",
+    "ciscoMgmt")
+
+(ModuleCompliance,
+ NotificationGroup) = mibBuilder.importSymbols(
+    "SNMPv2-CONF",
+    "ModuleCompliance",
+    "NotificationGroup")
+
+(Bits,
+ Counter32,
+ Counter64,
+ Gauge32,
+ Integer32,
+ IpAddress,
+ ModuleIdentity,
+ MibIdentifier,
+ NotificationType,
+ ObjectIdentity,
+ MibScalar,
+ MibTable,
+ MibTableRow,
+ MibTableColumn,
+ TimeTicks,
+ Unsigned32,
+ iso) = mibBuilder.importSymbols(
+    "SNMPv2-SMI",
+    "Bits",
+    "Counter32",
+    "Counter64",
+    "Gauge32",
+    "Integer32",
+    "IpAddress",
+    "ModuleIdentity",
+    "MibIdentifier",
+    "NotificationType",
+    "ObjectIdentity",
+    "MibScalar",
+    "MibTable",
+    "MibTableRow",
+    "MibTableColumn",
+    "TimeTicks",
+    "Unsigned32",
+    "iso")
+
+(DisplayString,
+ PhysAddress,
+ TextualConvention) = mibBuilder.importSymbols(
+    "SNMPv2-TC",
+    "DisplayString",
+    "PhysAddress",
+    "TextualConvention")
+
+
+# MODULE-IDENTITY
+
+ciscoFirepowerMIBNotifs = ModuleIdentity(
+    (1, 3, 6, 1, 4, 1, 9, 9, 826, 0)
+)
+if mibBuilder.loadTexts:
+    ciscoFirepowerMIBNotifs.setRevisions(
+        ("2010-01-29 00:00",)
+    )
+if mibBuilder.loadTexts:
+    ciscoFirepowerMIBNotifs.setLastUpdated("201703151700Z")
+if mibBuilder.loadTexts:
+    ciscoFirepowerMIBNotifs.setOrganization("Cisco")
+if mibBuilder.loadTexts:
+    ciscoFirepowerMIBNotifs.setContactInfo("Cisco Systems Customer Service Postal: 170 West Tasman Drive San Jose, CA 95134 USA Tel: +1 800 553-NETS E-mail: savbu-snmp-dev@cisco.com")
+if mibBuilder.loadTexts:
+    ciscoFirepowerMIBNotifs.setDescription("Fault traps (notifications) issued by the Firepower system")
+
+
+# Types definitions
+
+
+# TEXTUAL-CONVENTIONS
+
+
+
+# MIB Managed Objects in the order of their OIDs
+
+
+# Managed Objects groups
+
+
+# Notification objects
+
+cfprFaultActiveNotif = NotificationType(
+    (1, 3, 6, 1, 4, 1, 9, 9, 826, 0, 1)
+)
+cfprFaultActiveNotif.setObjects(
+      *(("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstInstanceId"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstDescr"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstAffectedObjectId"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstAffectedObjectDn"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstCreated"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstLastTransition"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstCode"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstType"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstCause"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstSeverity"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstOccur"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstId"))
+)
+if mibBuilder.loadTexts:
+    cfprFaultActiveNotif.setStatus(
+        "current"
+    )
+if mibBuilder.loadTexts:
+    cfprFaultActiveNotif.setDescription("This notification is generated by a Firepower node whenever a fault is active and the fault state changes.")
+
+cfprFaultClearNotif = NotificationType(
+    (1, 3, 6, 1, 4, 1, 9, 9, 826, 0, 2)
+)
+cfprFaultClearNotif.setObjects(
+      *(("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstInstanceId"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstDescr"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstAffectedObjectId"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstAffectedObjectDn"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstCreated"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstLastTransition"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstCode"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstType"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstCause"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstSeverity"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstOccur"),
+        ("CISCO-FIREPOWER-FAULT-MIB", "cfprFaultInstId"))
+)
+if mibBuilder.loadTexts:
+    cfprFaultClearNotif.setStatus(
+        "current"
+    )
+if mibBuilder.loadTexts:
+    cfprFaultClearNotif.setDescription("This notification is generated by a Firepower node whenever a fault is cleared.")
+
+
+# Notifications groups
+
+
+# Agent capabilities
+
+
+# Module compliance
+
+
+# Export all MIB objects to the MIB builder
+
+mibBuilder.exportSymbols(
+    "CISCO-FIREPOWER-NOTIFS-MIB",
+    **{"ciscoFirepowerMIBNotifs": ciscoFirepowerMIBNotifs,
+       "cfprFaultActiveNotif": cfprFaultActiveNotif,
+       "cfprFaultClearNotif": cfprFaultClearNotif}
+)

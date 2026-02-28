@@ -1,0 +1,2352 @@
+{% extends 'base.html' %}
+{% block title %}Configuration Workspace{% endblock %}
+
+{% block head %}
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/diff2html/bundles/css/diff2html.min.css">
+{% endblock %}
+
+{% block main %}
+  <div class="container script-workspace-page">
+    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">Configuration Workspace</h1>
+        <p class="text-muted mb-0" id="workspaceSub">Select a configuration to edit or create a new one.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.configuration_manager') }}">Back to manager</a>
+        {% if can_manage %}
+          <a class="btn btn-primary" href="{{ url_for('main.configuration_workspace') }}?new=1">New configuration</a>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="alert d-none" id="workspaceAlert" role="alert"></div>
+
+    <div class="card shadow-sm">
+      <div class="card-body">
+        <div id="workspaceEmpty" class="text-muted">
+          Select a configuration from Configuration Manager to start editing.
+        </div>
+
+        <form id="workspaceForm" class="d-none">
+          <details class="border rounded-3 p-3">
+            <summary class="fw-semibold">Configuration details</summary>
+            <div class="row g-3 mt-3">
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editName">Configuration Name</label>
+                <input type="text" class="form-control" id="editName" required>
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editConfigType">Configuration Type</label>
+                <select class="form-select" id="editConfigType">
+                  {% for cfg in config_types %}
+                    <option value="{{ cfg }}">{{ cfg|replace('_', ' ')|title }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editVendor">Vendor</label>
+                <select class="form-select" id="editVendor">
+                  {% for vendor in config_vendors %}
+                    <option value="{{ vendor }}">{{ vendor|title }}</option>
+                  {% endfor %}
+                </select>
+                <div class="form-text">More vendor support is coming soon.</div>
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editApplicability">Applicability</label>
+                <input type="text" class="form-control" id="editApplicability" placeholder="Switch, Router">
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editTargetModel">Target device model</label>
+                <input type="text" class="form-control" id="editTargetModel" placeholder="C9300-48P">
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editCategory">Configuration Category</label>
+                <input type="text" class="form-control" id="editCategory" placeholder="Access Edge">
+              </div>
+              <div class="col-12">
+                <label class="form-label" for="editDescription">Description</label>
+                <input type="text" class="form-control" id="editDescription" placeholder="Short summary">
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editStatus">Status</label>
+                <select class="form-select" id="editStatus">
+                  {% for status in script_statuses %}
+                    <option value="{{ status }}">{{ status|replace('_', ' ')|title }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-12 col-md-6">
+                <label class="form-label" for="editReviewStatus">Review Status</label>
+                <select class="form-select" id="editReviewStatus">
+                  {% for status in review_statuses %}
+                    <option value="{{ status }}">{{ status|replace('_', ' ')|title }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </details>
+
+          <div class="mt-4">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+              <div>
+                <label class="form-label mb-0">Configuration</label>
+                <div class="text-muted small">Edit line-by-line or in bulk.</div>
+              </div>
+              <div class="btn-group btn-group-sm" role="group" aria-label="Editor mode">
+                <button type="button" class="btn btn-outline-secondary active" id="lineModeBtn">Line editor</button>
+                <button type="button" class="btn btn-outline-secondary" id="bulkModeBtn">Bulk editor</button>
+              </div>
+            </div>
+
+            <div id="lineEditor" class="mt-3">
+              <div class="d-flex flex-column flex-sm-row justify-content-between align-items-start align-items-sm-center gap-2 mb-2">
+                <div class="text-muted small" id="lineCountLabel">0 lines</div>
+                <div class="d-flex flex-wrap gap-2">
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="insertTemplateBtn">
+                    <i class="bi bi-box-arrow-in-down"></i> Insert template
+                  </button>
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="addLineBtn">
+                    <i class="bi bi-plus"></i> Add line
+                  </button>
+                </div>
+              </div>
+              <div class="script-lines editor-lines" id="lineEditorList"></div>
+            </div>
+
+            <div id="bulkEditor" class="mt-3 d-none">
+              <textarea class="form-control font-monospace" rows="14" id="editCommands" placeholder="interface GigabitEthernet1/0/1" required></textarea>
+              <div class="form-text">Bulk edit mode updates the full configuration body.</div>
+            </div>
+          </div>
+
+          <div class="mt-4">
+            <div class="d-flex flex-column flex-md-row align-items-start align-items-md-center gap-2">
+              <div>
+                  <h3 class="h6 mb-0">Dynamic values</h3>
+                  <div class="text-muted small">Use {{ "{{variable}}" }} placeholders for per-device values.</div>
+              </div>
+            </div>
+            <div class="dynamic-values-toolbar mt-1">
+              <div class="input-group input-group-sm">
+                <span class="input-group-text"><i class="bi bi-search"></i></span>
+                <input type="text" class="form-control" id="dynamicValueSearchInput" placeholder="Search dynamic values">
+              </div>
+              <div class="dynamic-values-pager">
+                <span class="text-muted small" id="dynamicValuesPageLabel">0 of 0</span>
+                <div class="btn-group btn-group-sm" role="group" aria-label="Dynamic value pagination">
+                  <button type="button" class="btn btn-outline-secondary" id="dynamicValuesPrevBtn">
+                    <i class="bi bi-chevron-left"></i>
+                  </button>
+                  <button type="button" class="btn btn-outline-secondary" id="dynamicValuesNextBtn">
+                    <i class="bi bi-chevron-right"></i>
+                  </button>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="createDynamicValueBtn">
+                  <i class="bi bi-plus-lg"></i> Create value
+                </button>
+              </div>
+            </div>
+            <div class="dynamic-values-list mt-2" id="dynamicValuesList"></div>
+            <datalist id="dynamicValueNameOptions"></datalist>
+          </div>
+
+          <div class="card mt-4">
+            <div class="card-body">
+              <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+                <div>
+                  <h3 class="h6 mb-0">Preview with sample values</h3>
+                  <div class="text-muted small">Preview how dynamic values render in the configuration.</div>
+                </div>
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" id="previewToggle">
+                  <label class="form-check-label" for="previewToggle">Show preview</label>
+                </div>
+              </div>
+              <div class="text-muted small mt-2 d-none" id="previewEmpty">Add sample values to preview them.</div>
+              <div class="mt-3 d-none" id="previewPane">
+                <div class="script-lines" id="previewLines"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mt-4">
+            <div class="card-body">
+              <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+                <div>
+                  <h3 class="h6 mb-0">Compare configuration</h3>
+                  <div class="text-muted small">Compare a previous version to your current edits.</div>
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                  <select class="form-select form-select-sm" id="compareVersionSelect">
+                    <option value="">Select a version</option>
+                  </select>
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="compareBtn">Compare</button>
+                </div>
+              </div>
+              <div class="text-muted small" id="compareEmpty">Select a version to compare.</div>
+              <div class="compare-diff d-none" id="compareDiff"></div>
+            </div>
+          </div>
+
+          <div class="mt-3 d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-primary" id="saveScriptBtn">Save changes</button>
+            <button type="button" class="btn btn-outline-secondary" id="resetScriptBtn">Reset changes</button>
+            <button type="button" class="btn btn-outline-secondary" id="exportConfigBtn">Export configuration</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="templateInsertModal" tabindex="-1" aria-labelledby="templateInsertModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="templateInsertModalLabel">Insert template or link section</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="d-flex flex-column flex-md-row gap-2 mb-3">
+            <div class="input-group input-group-sm">
+              <span class="input-group-text"><i class="bi bi-search"></i></span>
+              <input type="text" class="form-control" id="templateSearchInput" placeholder="Search partial templates">
+            </div>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="templateRefreshBtn">Refresh</button>
+          </div>
+          <div class="text-muted small mb-2" id="templateCountLabel">0 templates</div>
+          <div class="list-group" id="templateList"></div>
+          <div class="text-muted small mt-3 d-none" id="templateEmptyState">No partial templates found.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block code %}
+  <script src="https://cdn.jsdelivr.net/npm/diff@5.1.0/dist/diff.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/diff2html/bundles/js/diff2html.min.js"></script>
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const canManage = {{ 'true' if can_manage else 'false' }};
+      const apiBase = "{{ url_for('main.create_configuration') }}";
+      const workspaceBase = "{{ url_for('main.configuration_workspace') }}";
+      const csrfToken = document.getElementById("csrfToken")?.value;
+      const placeholderPattern = /\{\{\s*([\w.-]+)\s*\}\}/g;
+      const sectionPlaceholderLinePattern = /^\s*\{\{\s*section:(\d+)(?:\|([\w.-]+))?\s*\}\}\s*$/i;
+      const sectionPlaceholderPattern = /\{\{\s*section:(\d+)(?:\|([\w.-]+))?\s*\}\}/gi;
+      const dynamicNamePattern = /^[\w.-]+$/;
+      const dynamicPageSize = 10;
+      const maxLinkedSectionDepth = 12;
+      const openPlaceholderPair = "{" + "{";
+      const closePlaceholderPair = "}" + "}";
+      const placeholderToken = (name) => "{" + "{" + name + "}" + "}";
+      const sectionPlaceholderToken = (id, hint = "") =>
+        hint
+          ? "{" + "{" + `section:${id}|${hint}` + "}" + "}"
+          : "{" + "{" + `section:${id}` + "}" + "}";
+
+      const elements = {
+        workspaceSub: document.getElementById("workspaceSub"),
+        workspaceAlert: document.getElementById("workspaceAlert"),
+        workspaceEmpty: document.getElementById("workspaceEmpty"),
+        workspaceForm: document.getElementById("workspaceForm"),
+        editName: document.getElementById("editName"),
+        editConfigType: document.getElementById("editConfigType"),
+        editVendor: document.getElementById("editVendor"),
+        editApplicability: document.getElementById("editApplicability"),
+        editTargetModel: document.getElementById("editTargetModel"),
+        editCategory: document.getElementById("editCategory"),
+        editDescription: document.getElementById("editDescription"),
+        editStatus: document.getElementById("editStatus"),
+        editReviewStatus: document.getElementById("editReviewStatus"),
+        editCommands: document.getElementById("editCommands"),
+        lineModeBtn: document.getElementById("lineModeBtn"),
+        bulkModeBtn: document.getElementById("bulkModeBtn"),
+        lineEditor: document.getElementById("lineEditor"),
+        bulkEditor: document.getElementById("bulkEditor"),
+        lineEditorList: document.getElementById("lineEditorList"),
+        lineCountLabel: document.getElementById("lineCountLabel"),
+        insertTemplateBtn: document.getElementById("insertTemplateBtn"),
+        addLineBtn: document.getElementById("addLineBtn"),
+        dynamicValuesList: document.getElementById("dynamicValuesList"),
+        dynamicValueSearchInput: document.getElementById("dynamicValueSearchInput"),
+        dynamicValuesPageLabel: document.getElementById("dynamicValuesPageLabel"),
+        dynamicValuesPrevBtn: document.getElementById("dynamicValuesPrevBtn"),
+        dynamicValuesNextBtn: document.getElementById("dynamicValuesNextBtn"),
+        createDynamicValueBtn: document.getElementById("createDynamicValueBtn"),
+        dynamicValueNameOptions: document.getElementById("dynamicValueNameOptions"),
+        previewToggle: document.getElementById("previewToggle"),
+        previewPane: document.getElementById("previewPane"),
+        previewLines: document.getElementById("previewLines"),
+        previewEmpty: document.getElementById("previewEmpty"),
+        compareVersionSelect: document.getElementById("compareVersionSelect"),
+        compareBtn: document.getElementById("compareBtn"),
+        compareEmpty: document.getElementById("compareEmpty"),
+        compareDiff: document.getElementById("compareDiff"),
+        saveScriptBtn: document.getElementById("saveScriptBtn"),
+        resetScriptBtn: document.getElementById("resetScriptBtn"),
+        exportConfigBtn: document.getElementById("exportConfigBtn"),
+        templateInsertModal: document.getElementById("templateInsertModal"),
+        templateSearchInput: document.getElementById("templateSearchInput"),
+        templateRefreshBtn: document.getElementById("templateRefreshBtn"),
+        templateCountLabel: document.getElementById("templateCountLabel"),
+        templateList: document.getElementById("templateList"),
+        templateEmptyState: document.getElementById("templateEmptyState"),
+      };
+
+      const state = {
+        currentId: null,
+        currentDetail: null,
+        isNew: false,
+        editMode: "line",
+        lineItems: [],
+        dynamicValues: [],
+        activeLineIndex: null,
+        activeInput: null,
+        initialCommands: "",
+        initialDynamicValues: [],
+        templateLibrary: [],
+        templateQuery: "",
+        sectionTemplateCache: new Map(),
+        sectionTemplateLoading: new Map(),
+        linkedSectionSyncTimer: null,
+        lineValuePickerIndex: null,
+        dynamicValueQuery: "",
+        dynamicPage: 1,
+        compareVersionId: null,
+        compareBaseCommands: null,
+        compareTimer: null,
+        previewTimer: null,
+      };
+
+      const buildHeaders = () => ({
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken || "",
+      });
+
+      const generateId = () => `id_${Math.random().toString(36).slice(2)}${Date.now()}`;
+
+      const showAlert = (message, level = "danger") => {
+        if (!elements.workspaceAlert) return;
+        elements.workspaceAlert.className = `alert alert-${level}`;
+        elements.workspaceAlert.textContent = message;
+        elements.workspaceAlert.classList.remove("d-none");
+      };
+
+      const clearAlert = () => {
+        if (!elements.workspaceAlert) return;
+        elements.workspaceAlert.className = "alert d-none";
+        elements.workspaceAlert.textContent = "";
+      };
+
+      const showModal = (element) => {
+        if (!element) return;
+        if (window.bootstrap && bootstrap.Modal) {
+          bootstrap.Modal.getOrCreateInstance(element).show();
+        } else {
+          element.classList.add("show");
+          element.style.display = "block";
+        }
+      };
+
+      const hideModal = (element) => {
+        if (!element) return;
+        if (window.bootstrap && bootstrap.Modal) {
+          bootstrap.Modal.getOrCreateInstance(element).hide();
+        } else {
+          element.classList.remove("show");
+          element.style.display = "none";
+        }
+      };
+
+      const sanitizeFilename = (value) => {
+        if (!value) return "configuration";
+        return value
+          .replace(/[<>:"/\\\\|?*]+/g, "_")
+          .replace(/\s+/g, "_")
+          .replace(/_+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 80);
+      };
+
+      const downloadText = (filename, text) => {
+        const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(link.href);
+      };
+
+      const syncTemplateButtonState = () => {
+        if (!elements.insertTemplateBtn) return;
+        const configType = elements.editConfigType?.value || "full";
+        const isFull = configType === "full";
+        elements.insertTemplateBtn.disabled = !canManage || !isFull;
+        if (!canManage) {
+          elements.insertTemplateBtn.title = "Read-only access.";
+        } else if (!isFull) {
+          elements.insertTemplateBtn.title = "Templates can only be inserted into full configurations.";
+        } else {
+          elements.insertTemplateBtn.title = "Insert a partial template.";
+        }
+      };
+
+      const setFormVisibility = (visible) => {
+        if (elements.workspaceEmpty) {
+          elements.workspaceEmpty.classList.toggle("d-none", visible);
+        }
+        if (elements.workspaceForm) {
+          elements.workspaceForm.classList.toggle("d-none", !visible);
+        }
+      };
+
+      const updateSubtitle = (text) => {
+        if (elements.workspaceSub) elements.workspaceSub.textContent = text;
+      };
+
+      const setActionsEnabled = (enabled) => {
+        if (elements.saveScriptBtn) elements.saveScriptBtn.disabled = !enabled;
+        if (elements.resetScriptBtn) elements.resetScriptBtn.disabled = !enabled;
+        if (elements.exportConfigBtn) {
+          elements.exportConfigBtn.disabled = !state.currentDetail && !state.isNew;
+        }
+        const fields = elements.workspaceForm?.querySelectorAll("input, select, textarea, button");
+        if (fields) {
+          fields.forEach((field) => {
+            if (field.id === "compareBtn" || field.id === "compareVersionSelect") {
+              field.disabled = !enabled || !state.currentId;
+              return;
+            }
+            if (field.id === "previewToggle") {
+              field.disabled = !enabled;
+              return;
+            }
+            if (field === elements.saveScriptBtn || field === elements.resetScriptBtn || field === elements.exportConfigBtn) {
+              return;
+            }
+            field.disabled = !enabled;
+          });
+        }
+        syncTemplateButtonState();
+      };
+
+      const setMode = (isNewMode) => {
+        state.isNew = isNewMode;
+        if (elements.saveScriptBtn) {
+          elements.saveScriptBtn.textContent = isNewMode ? "Create configuration" : "Save changes";
+        }
+      };
+
+      const formatDateTime = (value) => {
+        if (!value) return "-";
+        const parsed = new Date(value);
+        if (Number.isNaN(parsed.getTime())) return value;
+        return parsed.toLocaleString();
+      };
+
+      const titleize = (value) => {
+        if (!value) return "";
+        return value
+          .toString()
+          .replace(/_/g, " ")
+          .replace(/\b\w/g, (char) => char.toUpperCase());
+      };
+
+      const slugify = (value) =>
+        (value || "")
+          .toString()
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "_")
+          .replace(/^_+|_+$/g, "");
+
+      const parseSectionPlaceholder = (text) => {
+        if (!text) return null;
+        const match = text.match(sectionPlaceholderLinePattern);
+        if (!match) return null;
+        const id = Number(match[1]);
+        if (!Number.isInteger(id) || id <= 0) return null;
+        return {
+          id,
+          hint: (match[2] || "").trim(),
+        };
+      };
+
+      const findLinkedSectionIds = (commands) => {
+        const ids = new Set();
+        if (!commands) return ids;
+        sectionPlaceholderPattern.lastIndex = 0;
+        let match;
+        while ((match = sectionPlaceholderPattern.exec(commands)) !== null) {
+          const id = Number(match[1]);
+          if (Number.isInteger(id) && id > 0) {
+            ids.add(id);
+          }
+        }
+        return ids;
+      };
+
+      const cacheTemplateDetail = (config) => {
+        const id = Number(config?.id);
+        if (!Number.isInteger(id) || id <= 0) return null;
+        const meta = config?.config_meta || {};
+        const cached = {
+          id,
+          name: config?.name || `Template ${id}`,
+          commands: config?.commands || "",
+          dynamic_values: Array.isArray(config?.dynamic_values)
+            ? config.dynamic_values
+            : [],
+          config_type: meta.config_type || config?.config_type || "full",
+          error: "",
+        };
+        state.sectionTemplateCache.set(id, cached);
+        return cached;
+      };
+
+      const ensureSectionTemplate = async (id) => {
+        if (!Number.isInteger(id) || id <= 0) return null;
+        if (state.sectionTemplateCache.has(id)) {
+          return state.sectionTemplateCache.get(id);
+        }
+        if (state.sectionTemplateLoading.has(id)) {
+          return state.sectionTemplateLoading.get(id);
+        }
+        const request = (async () => {
+          try {
+            const response = await fetch(`${apiBase}/${id}`);
+            if (!response.ok) {
+              throw new Error("Failed to load linked section.");
+            }
+            const payload = await response.json();
+            if (!payload?.configuration) {
+              throw new Error("Linked section not found.");
+            }
+            return cacheTemplateDetail(payload.configuration);
+          } catch (error) {
+            const failed = {
+              id,
+              name: `Section ${id}`,
+              commands: "",
+              dynamic_values: [],
+              config_type: "partial",
+              error: error.message || "Failed to load linked section.",
+            };
+            state.sectionTemplateCache.set(id, failed);
+            return failed;
+          } finally {
+            state.sectionTemplateLoading.delete(id);
+          }
+        })();
+        state.sectionTemplateLoading.set(id, request);
+        return request;
+      };
+
+      const resolveSectionName = (placeholder) => {
+        if (!placeholder) return "Linked section";
+        const cached = state.sectionTemplateCache.get(placeholder.id);
+        if (cached?.name) return cached.name;
+        if (placeholder.hint) return titleize(placeholder.hint.replace(/[_-]+/g, " "));
+        return `Section ${placeholder.id}`;
+      };
+
+      const updateDynamicNameOptions = () => {
+        if (!elements.dynamicValueNameOptions) return;
+        elements.dynamicValueNameOptions.innerHTML = "";
+        const names = state.dynamicValues
+          .map((entry) => (entry?.name || "").trim())
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b));
+        names.forEach((name) => {
+          const option = document.createElement("option");
+          option.value = name;
+          elements.dynamicValueNameOptions.appendChild(option);
+        });
+      };
+
+      const refreshLinkedSectionDynamicValues = (ids, options = {}) => {
+        const merged = [];
+        ids.forEach((id) => {
+          const section = state.sectionTemplateCache.get(id);
+          if (section?.dynamic_values?.length) {
+            merged.push(...section.dynamic_values);
+          }
+        });
+        if (merged.length) {
+          return addDynamicValues(merged, {
+            fillExisting: true,
+            skipLineRender: Boolean(options.skipLineRender),
+          });
+        }
+        return false;
+      };
+
+      const captureActiveLineSelection = () => {
+        const activeElement = document.activeElement;
+        const activeInput = activeElement?.closest?.(".line-input");
+        if (!activeInput) return null;
+        const index = Number(activeInput.dataset.lineIndex);
+        if (Number.isNaN(index)) return null;
+        return {
+          index,
+          start:
+            typeof activeInput.selectionStart === "number"
+              ? activeInput.selectionStart
+              : null,
+          end:
+            typeof activeInput.selectionEnd === "number"
+              ? activeInput.selectionEnd
+              : null,
+        };
+      };
+
+      const restoreActiveLineSelection = (snapshot) => {
+        if (!snapshot || !elements.lineEditorList) return;
+        const input = elements.lineEditorList.querySelector(
+          `.line-input[data-line-index="${snapshot.index}"]`
+        );
+        if (!input || input.disabled) return;
+        input.focus();
+        if (
+          typeof snapshot.start === "number" &&
+          typeof snapshot.end === "number"
+        ) {
+          const max = input.value.length;
+          const start = Math.max(0, Math.min(snapshot.start, max));
+          const end = Math.max(start, Math.min(snapshot.end, max));
+          input.setSelectionRange(start, end);
+        }
+        setActiveLine(snapshot.index, input);
+      };
+
+      const syncLinkedSections = async () => {
+        const ids = findLinkedSectionIds(getCurrentCommands());
+        if (!ids.size) return;
+        const activeSelection = captureActiveLineSelection();
+        await Promise.all(Array.from(ids).map((id) => ensureSectionTemplate(id)));
+        refreshLinkedSectionDynamicValues(ids, { skipLineRender: true });
+        renderLineEditor();
+        restoreActiveLineSelection(activeSelection);
+        renderPreview();
+      };
+
+      const scheduleLinkedSectionSync = () => {
+        if (state.linkedSectionSyncTimer) {
+          window.clearTimeout(state.linkedSectionSyncTimer);
+        }
+        state.linkedSectionSyncTimer = window.setTimeout(syncLinkedSections, 250);
+      };
+
+      const dedupeMessages = (messages) => {
+        const seen = new Set();
+        return (messages || [])
+          .map((message) => (message || "").toString().trim())
+          .filter((message) => {
+            if (!message || seen.has(message)) return false;
+            seen.add(message);
+            return true;
+          });
+      };
+
+      const expandLinkedSections = async (commands, stack = new Set(), depth = 0) => {
+        const text = (commands || "").toString().replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        if (!text) {
+          return { commands: "", warnings: [] };
+        }
+        if (depth >= maxLinkedSectionDepth) {
+          return {
+            commands: text,
+            warnings: ["Maximum linked section depth reached while expanding linked sections."],
+          };
+        }
+        const output = [];
+        const warnings = [];
+        const lines = text.split("\n");
+        for (const line of lines) {
+          const placeholder = parseSectionPlaceholder(line);
+          if (!placeholder) {
+            output.push(line);
+            continue;
+          }
+          if (stack.has(placeholder.id)) {
+            warnings.push(`Circular linked section reference detected for section ${placeholder.id}.`);
+            output.push(line);
+            continue;
+          }
+          const section = await ensureSectionTemplate(placeholder.id);
+          if (!section || section.error) {
+            warnings.push(section?.error || `Linked section ${placeholder.id} could not be loaded.`);
+            output.push(line);
+            continue;
+          }
+          if (section.config_type !== "partial") {
+            warnings.push(`Linked section ${placeholder.id} is not marked as partial.`);
+          }
+          const nested = await expandLinkedSections(
+            section.commands || "",
+            new Set([...stack, placeholder.id]),
+            depth + 1
+          );
+          if (nested.commands) {
+            output.push(...nested.commands.split("\n"));
+          }
+          warnings.push(...nested.warnings);
+        }
+        return {
+          commands: output.join("\n"),
+          warnings: dedupeMessages(warnings),
+        };
+      };
+
+      const findOpenPlaceholderStart = (value, cursor) => {
+        const uptoCursor = value.slice(0, cursor);
+        const openIndex = uptoCursor.lastIndexOf(openPlaceholderPair);
+        if (openIndex === -1) return -1;
+        const closeIndex = uptoCursor.lastIndexOf(closePlaceholderPair);
+        if (closeIndex > openIndex) return -1;
+        return openIndex;
+      };
+
+      const dynamicNames = () =>
+        state.dynamicValues
+          .map((entry) => (entry?.name || "").trim())
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b));
+
+      const attemptTabPlaceholderCompletion = (input) => {
+        if (!input || typeof input.selectionStart !== "number") return false;
+        const start = input.selectionStart;
+        const end = input.selectionEnd;
+        if (start !== end) return false;
+        const value = input.value || "";
+        const openIndex = findOpenPlaceholderStart(value, start);
+        if (openIndex === -1) return false;
+        const fragmentRaw = value.slice(openIndex + openPlaceholderPair.length, start);
+        if (fragmentRaw.includes("}")) return false;
+        const fragment = fragmentRaw.trim();
+        const names = dynamicNames();
+        if (!names.length) return false;
+        const lowered = fragment.toLowerCase();
+        const match = names.find((name) => name.toLowerCase().startsWith(lowered));
+        if (!match) return false;
+        const replacement = placeholderToken(match);
+        let replaceEnd = start;
+        if (value.slice(start, start + closePlaceholderPair.length) === closePlaceholderPair) {
+          replaceEnd = start + closePlaceholderPair.length;
+        }
+        input.value = value.slice(0, openIndex) + replacement + value.slice(replaceEnd);
+        const cursor = openIndex + replacement.length;
+        input.setSelectionRange(cursor, cursor);
+        return true;
+      };
+
+      const attemptAutoClosePlaceholder = (input, event) => {
+        if (!input || event.key !== "{") return false;
+        if (event.ctrlKey || event.metaKey || event.altKey) return false;
+        const start = input.selectionStart;
+        const end = input.selectionEnd;
+        if (typeof start !== "number" || typeof end !== "number" || start !== end) {
+          return false;
+        }
+        const value = input.value || "";
+        if (start === 0 || value[start - 1] !== "{") return false;
+        event.preventDefault();
+        const hasClosing = value.slice(start, start + closePlaceholderPair.length) === closePlaceholderPair;
+        const insertText = hasClosing ? "{" : "{" + closePlaceholderPair;
+        input.value = value.slice(0, start) + insertText + value.slice(end);
+        const cursor = start + 1;
+        input.setSelectionRange(cursor, cursor);
+        return true;
+      };
+
+      const normalizeDynamicName = (rawValue) => {
+        const stripped = (rawValue || "")
+          .toString()
+          .replace(/[{}]/g, "")
+          .trim()
+          .replace(/\s+/g, "_");
+        if (!stripped) return "";
+        if (!dynamicNamePattern.test(stripped)) {
+          return "";
+        }
+        return stripped;
+      };
+
+      const exportConfiguration = async () => {
+        clearAlert();
+        const name = elements.editName.value.trim();
+        if (!name) {
+          showAlert("Configuration name is required to export.");
+          return;
+        }
+        const commands = getCurrentCommands().trim();
+        if (!commands) {
+          showAlert("Configuration commands are required to export.");
+          return;
+        }
+        try {
+          const visited = new Set();
+          if (Number.isInteger(Number(state.currentId)) && Number(state.currentId) > 0) {
+            visited.add(Number(state.currentId));
+          }
+          const resolved = await expandLinkedSections(commands, visited);
+          const version = state.currentDetail?.version || 1;
+          const filename = `${sanitizeFilename(name)}-${version}.txt`;
+          downloadText(filename, resolved.commands);
+          if (resolved.warnings.length) {
+            const preview = resolved.warnings.slice(0, 3).join("; ");
+            const extra = resolved.warnings.length - Math.min(resolved.warnings.length, 3);
+            showAlert(
+              `Exported with linked section warnings: ${preview}${extra > 0 ? ` (+${extra} more)` : ""}.`,
+              "warning"
+            );
+          } else {
+            showAlert("Configuration exported.", "success");
+          }
+        } catch (error) {
+          showAlert(error.message || "Failed to export configuration.");
+        }
+      };
+
+      const escapeRegex = (value) =>
+        value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+      const buildUniqueName = (baseName, existing) => {
+        let index = 2;
+        let candidate = `${baseName}_${index}`;
+        while (existing.has(candidate)) {
+          index += 1;
+          candidate = `${baseName}_${index}`;
+        }
+        return { name: candidate, offset: index - 1 };
+      };
+
+      const incrementNumericSample = (value, offset) => {
+        if (!offset) return value || "";
+        const trimmed = String(value || "").trim();
+        if (!trimmed || !/^\d+$/.test(trimmed)) {
+          return value || "";
+        }
+        const numeric = Number(trimmed);
+        return String(numeric + offset);
+      };
+
+      const prepareTemplateInsert = (commands, incoming) => {
+        const existingNames = new Set(state.dynamicValues.map((item) => item.name));
+        const renameMap = new Map();
+        const prepared = [];
+        if (!Array.isArray(incoming)) {
+          return { commands, dynamicValues: prepared, renames: renameMap };
+        }
+        incoming.forEach((entry) => {
+          if (!entry || !entry.name) return;
+          const baseName = entry.name;
+          let name = baseName;
+          let offset = 0;
+          if (existingNames.has(baseName)) {
+            const unique = buildUniqueName(baseName, existingNames);
+            name = unique.name;
+            offset = unique.offset;
+            renameMap.set(baseName, name);
+          }
+          existingNames.add(name);
+          prepared.push({
+            id: entry.id || generateId(),
+            name,
+            description: entry.description || "",
+            sample_value: incrementNumericSample(entry.sample_value, offset),
+          });
+        });
+        let updatedCommands = commands;
+        renameMap.forEach((nextName, prevName) => {
+          const regex = new RegExp(
+            `\\{\\{\\s*${escapeRegex(prevName)}\\s*\\}\\}`,
+            "g"
+          );
+          updatedCommands = updatedCommands.replace(regex, placeholderToken(nextName));
+        });
+        return { commands: updatedCommands, dynamicValues: prepared, renames: renameMap };
+      };
+
+      const addDynamicValues = (incoming, options = {}) => {
+        if (!Array.isArray(incoming)) return false;
+        let changed = false;
+        const byName = new Map(
+          state.dynamicValues
+            .filter((item) => item?.name)
+            .map((item) => [item.name, item])
+        );
+        incoming.forEach((entry) => {
+          if (!entry || !entry.name) return;
+          const existing = byName.get(entry.name);
+          if (existing) {
+            if (options.fillExisting) {
+              if (!existing.description && entry.description) {
+                existing.description = entry.description;
+                changed = true;
+              }
+              if (!existing.sample_value && entry.sample_value) {
+                existing.sample_value = entry.sample_value;
+                changed = true;
+              }
+            }
+            return;
+          }
+          const value = {
+            id: entry.id || generateId(),
+            name: entry.name,
+            description: entry.description || "",
+            sample_value: entry.sample_value || "",
+          };
+          state.dynamicValues.push(value);
+          byName.set(value.name, value);
+          changed = true;
+        });
+        if (changed) {
+          if (state.editMode === "line" && !options.skipLineRender) {
+            renderLineEditor();
+          }
+          renderDynamicValues();
+        }
+        return changed;
+      };
+
+      const appendTemplateCommands = (commands, dynamicValues, templateName) => {
+        if (!commands) {
+          showAlert("Template has no configuration lines to insert.");
+          return;
+        }
+        const prepared = prepareTemplateInsert(commands, dynamicValues);
+        const nextCommands = prepared.commands || "";
+        if (state.editMode === "bulk") {
+          const existing = elements.editCommands.value.trimEnd();
+          const next = nextCommands.trim();
+          elements.editCommands.value = existing ? `${existing}\n${next}` : next;
+        } else {
+          const lines = nextCommands.split(/\r?\n/);
+          const newItems = lines.map((line) => ({
+            id: generateId(),
+            text: line,
+            isDeleted: false,
+            isNew: true,
+          }));
+          state.lineItems = state.lineItems.concat(newItems);
+          renderLineEditor();
+        }
+        addDynamicValues(prepared.dynamicValues);
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+        const renameSummary = Array.from(prepared.renames.entries())
+          .map(([fromName, toName]) => `${fromName} -> ${toName}`)
+          .join(", ");
+        const suffix = renameSummary ? ` Duplicates renamed: ${renameSummary}.` : "";
+        showAlert(
+          `Inserted template: ${templateName || "partial configuration"}.${suffix}`,
+          "success"
+        );
+      };
+
+      const insertLinkedTemplatePlaceholder = (template) => {
+        const templateId = Number(template?.id);
+        if (!Number.isInteger(templateId) || templateId <= 0) {
+          showAlert("Invalid template selected.");
+          return;
+        }
+        const configType =
+          template?.config_meta?.config_type || template?.config_type || "partial";
+        if (configType !== "partial") {
+          showAlert("Only partial templates can be linked as sections.");
+          return;
+        }
+        const hint = slugify(template?.name || "");
+        const token = sectionPlaceholderToken(templateId, hint);
+        cacheTemplateDetail(template);
+        addDynamicValues(template?.dynamic_values || [], { fillExisting: true });
+        if (state.editMode === "bulk") {
+          const textarea = elements.editCommands;
+          const start = textarea.selectionStart || 0;
+          const end = textarea.selectionEnd || 0;
+          const value = textarea.value || "";
+          const prefix = start > 0 && value[start - 1] !== "\n" ? "\n" : "";
+          const suffix = value[end] && value[end] !== "\n" ? "\n" : "";
+          const insertText = `${prefix}${token}${suffix}`;
+          textarea.value = value.slice(0, start) + insertText + value.slice(end);
+          const cursor = start + insertText.length;
+          textarea.focus();
+          textarea.setSelectionRange(cursor, cursor);
+        } else {
+          const targetIndex =
+            state.activeLineIndex !== null ? state.activeLineIndex + 1 : state.lineItems.length;
+          state.lineItems.splice(targetIndex, 0, {
+            id: generateId(),
+            text: token,
+            isDeleted: false,
+            isNew: true,
+          });
+          state.lineValuePickerIndex = null;
+          renderLineEditor();
+          focusLineInput(targetIndex);
+        }
+        scheduleLinkedSectionSync();
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+        const linkedSectionName =
+          template && template.name ? template.name : "Section " + String(templateId);
+        showAlert("Linked section added: " + linkedSectionName + ".", "success");
+      };
+
+      const renderTemplateList = () => {
+        if (!elements.templateList || !elements.templateCountLabel || !elements.templateEmptyState) {
+          return;
+        }
+        elements.templateList.innerHTML = "";
+        const query = state.templateQuery.trim().toLowerCase();
+        const filtered = state.templateLibrary.filter((template) => {
+          if (!query) return true;
+          const name = (template.name || "").toLowerCase();
+          const description = (template.description || "").toLowerCase();
+          return name.includes(query) || description.includes(query);
+        });
+        elements.templateCountLabel.textContent = `${filtered.length} template${filtered.length === 1 ? "" : "s"}`;
+        if (!filtered.length) {
+          elements.templateEmptyState.classList.remove("d-none");
+          return;
+        }
+        elements.templateEmptyState.classList.add("d-none");
+        filtered.forEach((template) => {
+          const item = document.createElement("div");
+          item.className = "list-group-item d-flex flex-column flex-md-row justify-content-between align-items-start gap-2";
+
+          const info = document.createElement("div");
+          const name = document.createElement("div");
+          name.className = "fw-semibold";
+          name.textContent = template.name || "Unnamed template";
+          const meta = document.createElement("div");
+          meta.className = "small text-muted";
+          meta.textContent = `${titleize(template.vendor || "cisco")} - ${template.applicability || "Any device"} - ${template.target_model || "Any model"}`;
+          const description = document.createElement("div");
+          description.className = "small text-muted";
+          description.textContent = template.description || "No description";
+          info.appendChild(name);
+          info.appendChild(meta);
+          info.appendChild(description);
+
+          const actions = document.createElement("div");
+          actions.className = "d-flex gap-2";
+          const linkBtn = document.createElement("button");
+          linkBtn.type = "button";
+          linkBtn.className = "btn btn-sm btn-outline-primary";
+          linkBtn.dataset.templateLink = template.id;
+          linkBtn.textContent = "Link section";
+          const insertBtn = document.createElement("button");
+          insertBtn.type = "button";
+          insertBtn.className = "btn btn-sm btn-primary";
+          insertBtn.dataset.templateInsert = template.id;
+          insertBtn.textContent = "Insert copy";
+          actions.appendChild(linkBtn);
+          actions.appendChild(insertBtn);
+
+          item.appendChild(info);
+          item.appendChild(actions);
+          elements.templateList.appendChild(item);
+        });
+      };
+
+      const loadTemplateLibrary = async () => {
+        if (!elements.templateList || !elements.templateCountLabel) return;
+        elements.templateList.innerHTML = "";
+        elements.templateEmptyState?.classList.add("d-none");
+        elements.templateCountLabel.textContent = "Loading...";
+        try {
+          const response = await fetch(`${apiBase}?type=partial`);
+          if (!response.ok) {
+            throw new Error("Unable to load templates.");
+          }
+          const payload = await response.json();
+          state.templateLibrary = payload.configurations || [];
+          renderTemplateList();
+        } catch (error) {
+          elements.templateCountLabel.textContent = "0 templates";
+          showAlert(error.message || "Failed to load templates.");
+        }
+      };
+
+      const buildLineItemsFromText = (text) => {
+        if (!text) return [];
+        return text.split(/\r?\n/).map((line) => ({
+          id: generateId(),
+          text: line,
+          isDeleted: false,
+          isNew: false,
+        }));
+      };
+
+      const serializeLineItems = () =>
+        state.lineItems
+          .filter((line) => !line.isDeleted)
+          .map((line) => line.text)
+          .join("\n");
+
+      const getCurrentCommands = () =>
+        state.editMode === "bulk"
+          ? elements.editCommands.value
+          : serializeLineItems();
+
+      const setEditMode = (mode, options = {}) => {
+        if (!elements.lineEditor || !elements.bulkEditor) return;
+        const currentMode = state.editMode;
+        if (currentMode === mode) return;
+        if (currentMode === "line" && mode === "bulk" && !options.skipSync) {
+          elements.editCommands.value = serializeLineItems();
+        }
+        if (currentMode === "bulk" && mode === "line" && !options.skipSync) {
+          state.lineItems = buildLineItemsFromText(elements.editCommands.value);
+          renderLineEditor();
+        }
+        state.editMode = mode;
+        elements.lineEditor.classList.toggle("d-none", mode !== "line");
+        elements.bulkEditor.classList.toggle("d-none", mode !== "bulk");
+        if (elements.lineModeBtn) elements.lineModeBtn.classList.toggle("active", mode === "line");
+        if (elements.bulkModeBtn) elements.bulkModeBtn.classList.toggle("active", mode === "bulk");
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const updateLineCount = () => {
+        if (!elements.lineCountLabel) return;
+        const activeCount = state.lineItems.filter((line) => !line.isDeleted).length;
+        const deletedCount = state.lineItems.length - activeCount;
+        elements.lineCountLabel.textContent = deletedCount
+          ? `${activeCount} lines (${deletedCount} deleted)`
+          : `${activeCount} lines`;
+      };
+
+      const appendTextWithPills = (container, text) => {
+        const knownNames = new Set(
+          state.dynamicValues
+            .map((entry) => (entry?.name || "").trim())
+            .filter(Boolean)
+        );
+        if (!text) {
+          container.textContent = " ";
+          return;
+        }
+        placeholderPattern.lastIndex = 0;
+        let lastIndex = 0;
+        let match;
+        while ((match = placeholderPattern.exec(text)) !== null) {
+          if (match.index > lastIndex) {
+            container.appendChild(
+              document.createTextNode(text.slice(lastIndex, match.index))
+            );
+          }
+          const pill = document.createElement("span");
+          const name = match[1];
+          pill.className = `dynamic-pill ${knownNames.has(name) ? "dynamic-pill--known" : "dynamic-pill--missing"}`;
+          pill.textContent = placeholderToken(name);
+          container.appendChild(pill);
+          lastIndex = placeholderPattern.lastIndex;
+        }
+        if (lastIndex < text.length) {
+          container.appendChild(
+            document.createTextNode(text.slice(lastIndex))
+          );
+        }
+      };
+
+      const syncInlineRender = (input, overrideText = null) => {
+        if (!input) return;
+        const wrap = input.closest(".line-inline-wrap");
+        if (!wrap) return;
+        const renderedLine = wrap.querySelector(".line-inline-render");
+        if (!renderedLine) return;
+        renderedLine.innerHTML = "";
+        appendTextWithPills(
+          renderedLine,
+          overrideText === null ? input.value || "" : overrideText
+        );
+        renderedLine.scrollLeft = input.scrollLeft;
+      };
+
+      const buildLineValuePicker = (index) => {
+        const wrapper = document.createElement("div");
+        wrapper.className = "line-value-picker mt-2";
+        const group = document.createElement("div");
+        group.className = "input-group input-group-sm";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "form-control line-value-picker-input";
+        input.placeholder = "Dynamic value name";
+        input.setAttribute("list", "dynamicValueNameOptions");
+        input.dataset.lineIndex = String(index);
+        const insertBtn = document.createElement("button");
+        insertBtn.type = "button";
+        insertBtn.className = "btn btn-primary";
+        insertBtn.dataset.lineAction = "confirm-add-value";
+        insertBtn.dataset.lineIndex = String(index);
+        insertBtn.textContent = "Insert";
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn btn-outline-secondary";
+        cancelBtn.dataset.lineAction = "cancel-add-value";
+        cancelBtn.dataset.lineIndex = String(index);
+        cancelBtn.textContent = "Cancel";
+        group.appendChild(input);
+        group.appendChild(insertBtn);
+        group.appendChild(cancelBtn);
+        wrapper.appendChild(group);
+        return wrapper;
+      };
+
+      const renderLineEditor = () => {
+        if (!elements.lineEditorList) return;
+        elements.lineEditorList.innerHTML = "";
+        if (!state.lineItems.length) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = "No configuration lines yet. Add a line to get started.";
+          elements.lineEditorList.appendChild(empty);
+          updateLineCount();
+          return;
+        }
+        state.lineItems.forEach((line, index) => {
+          const row = document.createElement("div");
+          row.className = "script-line editor-line";
+          row.dataset.lineIndex = String(index);
+          if (line.isNew) row.classList.add("is-new");
+          if (line.isDeleted) row.classList.add("is-deleted");
+          const linkedSection = parseSectionPlaceholder(line.text || "");
+          if (linkedSection) {
+            row.classList.add("is-linked-section");
+          }
+
+          const number = document.createElement("div");
+          number.className = "script-line-number";
+          number.textContent = String(index + 1);
+
+          const inputWrap = document.createElement("div");
+          inputWrap.className = "flex-grow-1 line-inline-wrap";
+          const inlineShell = document.createElement("div");
+          inlineShell.className = "line-inline-shell";
+          const renderedLine = document.createElement("div");
+          renderedLine.className = "line-inline-render";
+          appendTextWithPills(renderedLine, line.text || "");
+          inlineShell.appendChild(renderedLine);
+          const input = document.createElement("input");
+          input.type = "text";
+          input.className = "form-control form-control-sm line-input line-input-inline";
+          input.value = line.text;
+          input.disabled = line.isDeleted || !canManage;
+          input.dataset.lineIndex = String(index);
+          inlineShell.appendChild(input);
+          inputWrap.appendChild(inlineShell);
+          input.addEventListener("scroll", () => {
+            renderedLine.scrollLeft = input.scrollLeft;
+          });
+
+          if (linkedSection && !line.isDeleted) {
+            const block = document.createElement("div");
+            block.className = "line-linked-section-block";
+            const title = document.createElement("div");
+            title.className = "line-linked-section-title";
+            title.textContent = `Linked section: ${resolveSectionName(linkedSection)}`;
+            block.appendChild(title);
+            const cached = state.sectionTemplateCache.get(linkedSection.id);
+            if (!cached) {
+              const pending = document.createElement("div");
+              pending.className = "small text-muted";
+              pending.textContent = "Loading linked section...";
+              block.appendChild(pending);
+              scheduleLinkedSectionSync();
+            } else if (cached.error) {
+              const error = document.createElement("div");
+              error.className = "small text-danger";
+              error.textContent = cached.error;
+              block.appendChild(error);
+            } else if (cached.config_type !== "partial") {
+              const warn = document.createElement("div");
+              warn.className = "small text-warning-emphasis";
+              warn.textContent = "Linked configuration is not marked as partial.";
+              block.appendChild(warn);
+            } else {
+              const commands = (cached.commands || "").split(/\r?\n/);
+              if (!commands.length || (commands.length === 1 && !commands[0])) {
+                const empty = document.createElement("div");
+                empty.className = "small text-muted";
+                empty.textContent = "Linked section has no lines.";
+                block.appendChild(empty);
+              } else {
+                const linesWrap = document.createElement("div");
+                linesWrap.className = "line-linked-section-lines";
+                commands.forEach((command, commandIndex) => {
+                  const cmd = document.createElement("div");
+                  cmd.className = "line-linked-section-line";
+                  const cmdNumber = document.createElement("span");
+                  cmdNumber.className = "line-linked-section-number";
+                  cmdNumber.textContent = String(commandIndex + 1);
+                  const cmdText = document.createElement("span");
+                  cmdText.className = "line-linked-section-text";
+                  appendTextWithPills(cmdText, command || "");
+                  cmd.appendChild(cmdNumber);
+                  cmd.appendChild(cmdText);
+                  linesWrap.appendChild(cmd);
+                });
+                block.appendChild(linesWrap);
+              }
+            }
+            inputWrap.appendChild(block);
+          }
+
+          if (canManage && state.lineValuePickerIndex === index && !line.isDeleted) {
+            inputWrap.appendChild(buildLineValuePicker(index));
+          }
+
+          const actions = document.createElement("div");
+          actions.className = "script-line-actions";
+          const disableLineActions = line.isDeleted;
+          actions.appendChild(buildLineAction("add-above", "bi bi-plus-circle", "Add command above", index, disableLineActions));
+          actions.appendChild(buildLineAction("add-below", "bi bi-plus-circle-fill", "Add command below", index, disableLineActions));
+          actions.appendChild(buildLineAction("add-value", "bi bi-braces", "Add dynamic value placeholder", index, disableLineActions));
+          actions.appendChild(buildLineAction("move-up", "bi bi-arrow-up", "Move command up", index, disableLineActions || index === 0));
+          actions.appendChild(buildLineAction("move-down", "bi bi-arrow-down", "Move command down", index, disableLineActions || index === state.lineItems.length - 1));
+          if (line.isDeleted) {
+            actions.appendChild(buildLineAction("undo", "bi bi-arrow-counterclockwise", "Undo delete", index));
+          } else {
+            actions.appendChild(buildLineAction("delete", "bi bi-trash", "Delete command", index));
+          }
+
+          row.appendChild(number);
+          row.appendChild(inputWrap);
+          row.appendChild(actions);
+          elements.lineEditorList.appendChild(row);
+        });
+        updateLineCount();
+      };
+
+      const buildLineAction = (action, icon, label, index, disabled = false) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-sm btn-outline-secondary";
+        button.dataset.lineAction = action;
+        button.dataset.lineIndex = String(index);
+        button.title = label;
+        if (disabled || !canManage) {
+          button.disabled = true;
+        }
+        const iconEl = document.createElement("i");
+        iconEl.className = icon;
+        button.appendChild(iconEl);
+        return button;
+      };
+
+      const openLineValuePicker = (index) => {
+        state.lineValuePickerIndex = index;
+        renderLineEditor();
+        const input = elements.lineEditorList?.querySelector(
+          `.line-value-picker-input[data-line-index="${index}"]`
+        );
+        if (input) {
+          input.focus();
+        }
+      };
+
+      const closeLineValuePicker = () => {
+        if (state.lineValuePickerIndex === null) return;
+        state.lineValuePickerIndex = null;
+        renderLineEditor();
+      };
+
+      const insertDynamicValueAtLine = (index, rawName) => {
+        const line = state.lineItems[index];
+        if (!line || line.isDeleted) return;
+        const normalizedName = normalizeDynamicName(rawName);
+        if (!normalizedName) {
+          showAlert("Dynamic value names can only contain letters, numbers, underscores, dashes, and dots.");
+          return;
+        }
+        const existing = state.dynamicValues.find((entry) => entry.name === normalizedName);
+        if (!existing) {
+          state.dynamicValues.push({
+            id: generateId(),
+            name: normalizedName,
+            description: "",
+            sample_value: "",
+          });
+          state.dynamicPage = Math.max(1, Math.ceil(state.dynamicValues.length / dynamicPageSize));
+          renderDynamicValues();
+        }
+        const input = elements.lineEditorList?.querySelector(
+          `.line-input[data-line-index="${index}"]`
+        );
+        const placeholder = placeholderToken(normalizedName);
+        const source = input?.value ?? line.text ?? "";
+        const useSelection = input && document.activeElement === input;
+        const start = useSelection ? input.selectionStart || 0 : source.length;
+        const end = useSelection ? input.selectionEnd || 0 : source.length;
+        const updated = source.slice(0, start) + placeholder + source.slice(end);
+        line.text = updated;
+        state.lineValuePickerIndex = null;
+        renderLineEditor();
+        const refreshed = elements.lineEditorList?.querySelector(
+          `.line-input[data-line-index="${index}"]`
+        );
+        if (refreshed) {
+          const cursor = start + placeholder.length;
+          refreshed.focus();
+          refreshed.setSelectionRange(cursor, cursor);
+        }
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const insertLineAt = (index) => {
+        const newLine = {
+          id: generateId(),
+          text: "",
+          isDeleted: false,
+          isNew: true,
+        };
+        state.lineItems.splice(index, 0, newLine);
+        renderLineEditor();
+        focusLineInput(index);
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const focusLineInput = (index) => {
+        const input = elements.lineEditorList?.querySelector(
+          `.line-input[data-line-index="${index}"]`
+        );
+        if (input) {
+          input.focus();
+        }
+      };
+
+      const removeLine = (index) => {
+        const line = state.lineItems[index];
+        if (!line) return;
+        line.isDeleted = true;
+        renderLineEditor();
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const undoRemoveLine = (index) => {
+        const line = state.lineItems[index];
+        if (!line) return;
+        line.isDeleted = false;
+        renderLineEditor();
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const moveLine = (index, direction) => {
+        const target = index + direction;
+        if (target < 0 || target >= state.lineItems.length) return;
+        const temp = state.lineItems[index];
+        state.lineItems[index] = state.lineItems[target];
+        state.lineItems[target] = temp;
+        renderLineEditor();
+        focusLineInput(target);
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const addLineAtEnd = () => {
+        state.lineItems.push({
+          id: generateId(),
+          text: "",
+          isDeleted: false,
+          isNew: true,
+        });
+        renderLineEditor();
+        focusLineInput(state.lineItems.length - 1);
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      const setActiveLine = (index, input) => {
+        state.activeLineIndex = index;
+        state.activeInput = input;
+      };
+
+      const updateLineText = (index, value) => {
+        const line = state.lineItems[index];
+        if (!line) return;
+        line.text = value;
+      };
+
+      const collectDynamicValues = () =>
+        state.dynamicValues.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          description: entry.description,
+          sample_value: entry.sample_value,
+        }));
+
+      const renderDynamicValues = () => {
+        if (!elements.dynamicValuesList) return;
+        elements.dynamicValuesList.innerHTML = "";
+        const query = state.dynamicValueQuery.trim().toLowerCase();
+        const filtered = state.dynamicValues.filter((entry) => {
+          if (!query) return true;
+          return [entry.name, entry.description, entry.sample_value]
+            .filter((value) => typeof value === "string")
+            .some((value) => value.toLowerCase().includes(query));
+        });
+        const pageCount = Math.max(1, Math.ceil(filtered.length / dynamicPageSize));
+        state.dynamicPage = Math.max(1, Math.min(state.dynamicPage, pageCount));
+        const pageStart = (state.dynamicPage - 1) * dynamicPageSize;
+        const pageItems = filtered.slice(pageStart, pageStart + dynamicPageSize);
+        if (elements.dynamicValuesPageLabel) {
+          if (!filtered.length) {
+            elements.dynamicValuesPageLabel.textContent = "0 of 0";
+          } else {
+            const from = pageStart + 1;
+            const to = pageStart + pageItems.length;
+            elements.dynamicValuesPageLabel.textContent = `${from}-${to} of ${filtered.length}`;
+          }
+        }
+        if (elements.dynamicValuesPrevBtn) {
+          elements.dynamicValuesPrevBtn.disabled = state.dynamicPage <= 1 || !filtered.length;
+        }
+        if (elements.dynamicValuesNextBtn) {
+          elements.dynamicValuesNextBtn.disabled = state.dynamicPage >= pageCount || !filtered.length;
+        }
+        if (!filtered.length) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = state.dynamicValues.length
+            ? "No dynamic values match your search."
+            : "No dynamic values yet.";
+          elements.dynamicValuesList.appendChild(empty);
+          updateDynamicNameOptions();
+          return;
+        }
+        pageItems.forEach((entry) => {
+          const row = document.createElement("div");
+          row.className = "dynamic-value-row";
+          row.dataset.valueId = entry.id;
+
+          const grid = document.createElement("div");
+          grid.className = "row g-1 align-items-end";
+
+          grid.appendChild(buildDynamicField("Name", "dv-name", entry.name, entry.id));
+          grid.appendChild(buildDynamicField("Description", "dv-description", entry.description, entry.id, true));
+          grid.appendChild(buildDynamicField("Sample value", "dv-sample", entry.sample_value, entry.id));
+
+          const actions = document.createElement("div");
+          actions.className = "col-12 col-md-2 d-flex align-items-end justify-content-md-end gap-1";
+          const insertBtn = document.createElement("button");
+          insertBtn.type = "button";
+          insertBtn.className = "btn btn-outline-secondary btn-sm";
+          insertBtn.dataset.dynamicInsert = entry.id;
+          insertBtn.title = "Insert placeholder";
+          insertBtn.innerHTML = "<i class=\"bi bi-plus-circle\"></i>";
+          const deleteBtn = document.createElement("button");
+          deleteBtn.type = "button";
+          deleteBtn.className = "btn btn-outline-danger btn-sm";
+          deleteBtn.dataset.dynamicRemove = entry.id;
+          deleteBtn.title = "Remove value";
+          deleteBtn.innerHTML = "<i class=\"bi bi-trash\"></i>";
+          actions.appendChild(insertBtn);
+          actions.appendChild(deleteBtn);
+          grid.appendChild(actions);
+
+          row.appendChild(grid);
+          elements.dynamicValuesList.appendChild(row);
+        });
+        updateDynamicNameOptions();
+      };
+
+      const buildDynamicField = (labelText, inputClass, value, id, wide = false) => {
+        const wrapper = document.createElement("div");
+        wrapper.className = wide ? "col-12 col-md-4" : "col-12 col-md-3";
+        const label = document.createElement("label");
+        label.className = "form-label small";
+        label.textContent = labelText;
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = `form-control form-control-sm ${inputClass}`;
+        input.dataset.valueId = id;
+        input.value = value || "";
+        input.disabled = !canManage;
+        wrapper.appendChild(label);
+        wrapper.appendChild(input);
+        return wrapper;
+      };
+
+      const createDynamicValue = () => {
+        if (state.dynamicValueQuery) {
+          state.dynamicValueQuery = "";
+          if (elements.dynamicValueSearchInput) {
+            elements.dynamicValueSearchInput.value = "";
+          }
+        }
+        const created = {
+          id: generateId(),
+          name: "",
+          description: "",
+          sample_value: "",
+        };
+        state.dynamicValues.push(created);
+        state.dynamicPage = Math.max(1, Math.ceil(state.dynamicValues.length / dynamicPageSize));
+        renderDynamicValues();
+        if (state.editMode === "line") {
+          renderLineEditor();
+        }
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+        const input = elements.dynamicValuesList?.querySelector(
+          `.dv-name[data-value-id="${created.id}"]`
+        );
+        if (input) {
+          input.focus();
+        }
+      };
+
+      const getDynamicValueMap = () => {
+        const map = new Map();
+        state.dynamicValues.forEach((entry) => {
+          if (entry.name) {
+            map.set(entry.name, entry);
+          }
+        });
+        return map;
+      };
+
+      const renderPreview = () => {
+        if (!elements.previewToggle || !elements.previewPane || !elements.previewLines || !elements.previewEmpty) {
+          return;
+        }
+        const showPreview = elements.previewToggle.checked;
+        elements.previewPane.classList.toggle("d-none", !showPreview);
+        if (!showPreview) {
+          elements.previewEmpty.classList.add("d-none");
+          return;
+        }
+        const commands = getCurrentCommands();
+        const lines = commands ? commands.split(/\r?\n/) : [];
+        const dynamicMap = getDynamicValueMap();
+        elements.previewLines.innerHTML = "";
+        if (!dynamicMap.size) {
+          elements.previewEmpty.classList.remove("d-none");
+        } else {
+          elements.previewEmpty.classList.add("d-none");
+        }
+        if (!lines.length) {
+          const empty = document.createElement("div");
+          empty.className = "text-muted small";
+          empty.textContent = "No configuration lines to preview.";
+          elements.previewLines.appendChild(empty);
+          return;
+        }
+        let previewLineNumber = 1;
+        const appendPreviewRow = (lineText, className = "") => {
+          const row = document.createElement("div");
+          row.className = `script-line ${className}`.trim();
+          const number = document.createElement("div");
+          number.className = "script-line-number";
+          number.textContent = String(previewLineNumber);
+          previewLineNumber += 1;
+          const text = document.createElement("div");
+          text.className = "script-line-text";
+          appendPreviewText(text, lineText, dynamicMap);
+          row.appendChild(number);
+          row.appendChild(text);
+          elements.previewLines.appendChild(row);
+        };
+        lines.forEach((lineText) => {
+          const linkedSection = parseSectionPlaceholder(lineText || "");
+          if (!linkedSection) {
+            appendPreviewRow(lineText);
+            return;
+          }
+          const section = state.sectionTemplateCache.get(linkedSection.id);
+          if (!section || section.error || !section.commands) {
+            appendPreviewRow(lineText, "preview-linked-header");
+            return;
+          }
+          appendPreviewRow(`## ${resolveSectionName(linkedSection)} (linked section)`, "preview-linked-header");
+          const sectionLines = section.commands.split(/\r?\n/);
+          sectionLines.forEach((sectionLine) => {
+            appendPreviewRow(sectionLine, "preview-linked-line");
+          });
+        });
+      };
+
+      const appendPreviewText = (container, text, dynamicMap) => {
+        if (!text) {
+          container.textContent = " ";
+          return;
+        }
+        placeholderPattern.lastIndex = 0;
+        let lastIndex = 0;
+        let match;
+        while ((match = placeholderPattern.exec(text)) !== null) {
+          if (match.index > lastIndex) {
+            container.appendChild(
+              document.createTextNode(text.slice(lastIndex, match.index))
+            );
+          }
+          const name = match[1];
+          const dynamicValue = dynamicMap.get(name);
+          const pill = document.createElement("span");
+          const placeholderText = placeholderToken(name);
+          if (dynamicValue && dynamicValue.sample_value) {
+            pill.className = "dynamic-pill dynamic-pill--known dynamic-pill--sample";
+            pill.textContent = dynamicValue.sample_value;
+            pill.title = placeholderText;
+          } else if (dynamicValue) {
+            pill.className = "dynamic-pill dynamic-pill--known";
+            pill.textContent = placeholderText;
+          } else {
+            pill.className = "dynamic-pill dynamic-pill--missing";
+            pill.textContent = placeholderText;
+          }
+          container.appendChild(pill);
+          lastIndex = placeholderPattern.lastIndex;
+        }
+        if (lastIndex < text.length) {
+          container.appendChild(
+            document.createTextNode(text.slice(lastIndex))
+          );
+        }
+      };
+
+      const schedulePreviewUpdate = () => {
+        if (state.previewTimer) {
+          window.clearTimeout(state.previewTimer);
+        }
+        state.previewTimer = window.setTimeout(renderPreview, 150);
+        scheduleLinkedSectionSync();
+      };
+
+      const populateVersionSelect = (versions) => {
+        if (!elements.compareVersionSelect) return;
+        elements.compareVersionSelect.innerHTML = "<option value=\"\">Select a version</option>";
+        if (!versions || !versions.length) {
+          return;
+        }
+        versions.forEach((version) => {
+          const option = document.createElement("option");
+          option.value = version.id;
+          option.textContent = `v${version.version} - ${formatDateTime(version.created_at)}`;
+          elements.compareVersionSelect.appendChild(option);
+        });
+      };
+
+      const renderDiff = (baseText, currentText) => {
+        if (!elements.compareDiff || !elements.compareEmpty) return;
+        if (!window.Diff || !window.Diff2Html) {
+          elements.compareEmpty.textContent = "Diff libraries failed to load.";
+          elements.compareDiff.classList.add("d-none");
+          return;
+        }
+        const diffString = Diff.createTwoFilesPatch(
+          "Previous version",
+          "Current edits",
+          baseText || "",
+          currentText || "",
+          "",
+          ""
+        );
+        const diffHtml = Diff2Html.html(diffString, {
+          drawFileList: false,
+          matching: "lines",
+          outputFormat: "side-by-side",
+          diffStyle: "word",
+        });
+        elements.compareEmpty.classList.add("d-none");
+        elements.compareDiff.classList.remove("d-none");
+        elements.compareDiff.innerHTML = diffHtml;
+      };
+
+      const scheduleDiffUpdate = () => {
+        if (!state.compareBaseCommands) return;
+        if (state.compareTimer) {
+          window.clearTimeout(state.compareTimer);
+        }
+        state.compareTimer = window.setTimeout(() => {
+          renderDiff(state.compareBaseCommands, getCurrentCommands());
+        }, 200);
+      };
+
+      const clearCompare = (message) => {
+        if (elements.compareDiff) {
+          elements.compareDiff.classList.add("d-none");
+          elements.compareDiff.innerHTML = "";
+        }
+        if (elements.compareEmpty) {
+          elements.compareEmpty.textContent = message;
+          elements.compareEmpty.classList.remove("d-none");
+        }
+        state.compareVersionId = null;
+        state.compareBaseCommands = null;
+      };
+
+      const loadCompareVersion = async () => {
+        if (!state.currentId) {
+          clearCompare("Save the configuration to enable compare.");
+          return;
+        }
+        const versionId = elements.compareVersionSelect?.value;
+        if (!versionId) {
+          clearCompare("Select a version to compare.");
+          return;
+        }
+        try {
+          const response = await fetch(`${apiBase}/${state.currentId}/versions/${versionId}`);
+          if (!response.ok) {
+            throw new Error("Failed to load version.");
+          }
+          const payload = await response.json();
+          state.compareVersionId = versionId;
+          state.compareBaseCommands = payload.version.commands || "";
+          renderDiff(state.compareBaseCommands, getCurrentCommands());
+        } catch (error) {
+          clearCompare(error.message || "Failed to load version.");
+        }
+      };
+
+      const clearForm = () => {
+        elements.editName.value = "";
+        elements.editConfigType.value = "full";
+        elements.editVendor.value = "cisco";
+        elements.editApplicability.value = "";
+        elements.editTargetModel.value = "";
+        elements.editCategory.value = "";
+        elements.editDescription.value = "";
+        elements.editStatus.value = "enabled";
+        elements.editReviewStatus.value = "draft";
+        elements.editCommands.value = "";
+        state.lineItems = [];
+        state.dynamicValues = [];
+        state.lineValuePickerIndex = null;
+        state.dynamicValueQuery = "";
+        state.dynamicPage = 1;
+        if (elements.dynamicValueSearchInput) {
+          elements.dynamicValueSearchInput.value = "";
+        }
+        renderLineEditor();
+        renderDynamicValues();
+        populateVersionSelect([]);
+        clearCompare("Select a version to compare.");
+        schedulePreviewUpdate();
+        syncTemplateButtonState();
+      };
+
+      const fillForm = (config) => {
+        const meta = config.config_meta || {};
+        elements.editName.value = config.name || "";
+        elements.editConfigType.value = meta.config_type || config.config_type || "full";
+        elements.editVendor.value = meta.vendor || config.vendor || "cisco";
+        elements.editApplicability.value = meta.applicability || config.applicability || "";
+        elements.editTargetModel.value = meta.target_model || config.target_model || "";
+        elements.editCategory.value = config.category || "";
+        elements.editDescription.value = config.description || "";
+        elements.editStatus.value = config.status || "enabled";
+        elements.editReviewStatus.value = config.review_status || "draft";
+        elements.editCommands.value = config.commands || "";
+        state.lineItems = buildLineItemsFromText(config.commands || "");
+        state.dynamicValues = Array.isArray(config.dynamic_values)
+          ? config.dynamic_values.map((entry) => ({
+            id: entry?.id || generateId(),
+            name: entry?.name || "",
+            description: entry?.description || "",
+            sample_value: entry?.sample_value || "",
+          }))
+          : [];
+        state.lineValuePickerIndex = null;
+        state.dynamicValueQuery = "";
+        state.dynamicPage = 1;
+        if (elements.dynamicValueSearchInput) {
+          elements.dynamicValueSearchInput.value = "";
+        }
+        renderLineEditor();
+        renderDynamicValues();
+        populateVersionSelect(config.versions || []);
+        clearCompare("Select a version to compare.");
+        schedulePreviewUpdate();
+        syncTemplateButtonState();
+      };
+
+      const loadScript = async (scriptId, options = {}) => {
+        const numericId = Number(scriptId);
+        if (Number.isNaN(numericId)) return;
+        if (!options.silent) {
+          clearAlert();
+        }
+        try {
+          const response = await fetch(`${apiBase}/${numericId}`);
+          if (!response.ok) {
+            throw new Error("Unable to load configuration.");
+          }
+          const payload = await response.json();
+          state.currentId = numericId;
+          state.currentDetail = payload.configuration;
+          state.initialCommands = payload.configuration.commands || "";
+          state.initialDynamicValues = JSON.parse(JSON.stringify(payload.configuration.dynamic_values || []));
+          setMode(false);
+          fillForm(payload.configuration);
+          setFormVisibility(true);
+          updateSubtitle(`Editing ${payload.configuration.name || "configuration"}.`);
+          setActionsEnabled(canManage);
+        } catch (error) {
+          state.currentId = null;
+          state.currentDetail = null;
+          setFormVisibility(false);
+          updateSubtitle("Select a configuration to edit or create a new one.");
+          setActionsEnabled(false);
+          if (!options.silent) {
+            showAlert("Failed to load configuration details.");
+          }
+        }
+      };
+
+      const collectPayload = () => ({
+        name: elements.editName.value.trim(),
+        config_meta: {
+          vendor: elements.editVendor.value,
+          applicability: elements.editApplicability.value.trim(),
+          target_model: elements.editTargetModel.value.trim(),
+          config_type: elements.editConfigType.value,
+        },
+        category: elements.editCategory.value.trim(),
+        description: elements.editDescription.value.trim(),
+        status: elements.editStatus.value,
+        review_status: elements.editReviewStatus.value,
+        commands: getCurrentCommands().trim(),
+        dynamic_values: collectDynamicValues(),
+      });
+
+      const saveScript = async () => {
+        if (!canManage) return;
+        clearAlert();
+        const payload = collectPayload();
+        if (!payload.name) {
+          showAlert("Configuration name is required.");
+          return;
+        }
+        if (!payload.commands) {
+          showAlert("Configuration commands are required.");
+          return;
+        }
+        const endpoint = state.isNew ? apiBase : `${apiBase}/${state.currentId}`;
+        try {
+          const response = await fetch(endpoint, {
+            method: "POST",
+            headers: buildHeaders(),
+            body: JSON.stringify(payload),
+          });
+          const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data.error || "Failed to save configuration.");
+          }
+          if (state.isNew) {
+            window.history.replaceState({}, "", `${workspaceBase}?config=${data.configuration.id}`);
+            await loadScript(data.configuration.id, { silent: true });
+            showAlert("Configuration created.", "success");
+          } else {
+            await loadScript(state.currentId, { silent: true });
+            showAlert("Configuration updated.", "success");
+          }
+        } catch (error) {
+          showAlert(error.message || "Failed to save configuration.");
+        }
+      };
+
+      const resetForm = () => {
+        clearAlert();
+        if (state.isNew) {
+          clearForm();
+          return;
+        }
+        const restored = {
+          name: state.currentDetail?.name || "",
+          config_meta: state.currentDetail?.config_meta || {},
+          category: state.currentDetail?.category || "",
+          description: state.currentDetail?.description || "",
+          status: state.currentDetail?.status || "enabled",
+          review_status: state.currentDetail?.review_status || "draft",
+          commands: state.initialCommands || "",
+          dynamic_values: state.initialDynamicValues || [],
+          versions: state.currentDetail?.versions || [],
+        };
+        fillForm(restored);
+      };
+
+      const insertPlaceholder = (name) => {
+        if (!name) return;
+        const placeholder = placeholderToken(name);
+        if (state.editMode === "bulk") {
+          const textarea = elements.editCommands;
+          const start = textarea.selectionStart || 0;
+          const end = textarea.selectionEnd || 0;
+          const value = textarea.value;
+          textarea.value = value.slice(0, start) + placeholder + value.slice(end);
+          textarea.focus();
+          const cursor = start + placeholder.length;
+          textarea.setSelectionRange(cursor, cursor);
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+          return;
+        }
+        if (state.activeInput && state.activeLineIndex !== null) {
+          const input = state.activeInput;
+          const start = input.selectionStart || 0;
+          const end = input.selectionEnd || 0;
+          const value = input.value;
+          const updated = value.slice(0, start) + placeholder + value.slice(end);
+          input.value = updated;
+          updateLineText(state.activeLineIndex, updated);
+          const cursor = start + placeholder.length;
+          input.setSelectionRange(cursor, cursor);
+          input.focus();
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+          return;
+        }
+        if (!state.lineItems.length) {
+          state.lineItems.push({
+            id: generateId(),
+            text: placeholder,
+            isDeleted: false,
+            isNew: true,
+          });
+          renderLineEditor();
+          focusLineInput(0);
+        } else {
+          const index = state.lineItems.length;
+          state.lineItems.push({
+            id: generateId(),
+            text: placeholder,
+            isDeleted: false,
+            isNew: true,
+          });
+          renderLineEditor();
+          focusLineInput(index);
+        }
+        schedulePreviewUpdate();
+        scheduleDiffUpdate();
+      };
+
+      if (elements.lineModeBtn) {
+        elements.lineModeBtn.addEventListener("click", () => setEditMode("line"));
+      }
+
+      if (elements.bulkModeBtn) {
+        elements.bulkModeBtn.addEventListener("click", () => setEditMode("bulk"));
+      }
+
+      if (elements.addLineBtn) {
+        elements.addLineBtn.addEventListener("click", () => {
+          if (!canManage) return;
+          addLineAtEnd();
+        });
+      }
+
+      if (elements.editConfigType) {
+        elements.editConfigType.addEventListener("change", syncTemplateButtonState);
+      }
+
+      if (elements.insertTemplateBtn) {
+        elements.insertTemplateBtn.addEventListener("click", async () => {
+          if (elements.insertTemplateBtn.disabled) return;
+          state.templateQuery = "";
+          if (elements.templateSearchInput) {
+            elements.templateSearchInput.value = "";
+          }
+          await loadTemplateLibrary();
+          showModal(elements.templateInsertModal);
+        });
+      }
+
+      if (elements.templateRefreshBtn) {
+        elements.templateRefreshBtn.addEventListener("click", () => {
+          loadTemplateLibrary();
+        });
+      }
+
+      if (elements.templateSearchInput) {
+        elements.templateSearchInput.addEventListener("input", (event) => {
+          state.templateQuery = event.target.value || "";
+          renderTemplateList();
+        });
+      }
+
+      if (elements.templateList) {
+        elements.templateList.addEventListener("click", async (event) => {
+          const button = event.target.closest("[data-template-insert], [data-template-link]");
+          if (!button) return;
+          const templateId = button.dataset.templateInsert || button.dataset.templateLink;
+          const linkOnly = Boolean(button.dataset.templateLink);
+          try {
+            const response = await fetch(`${apiBase}/${templateId}`);
+            if (!response.ok) {
+              throw new Error("Unable to load template.");
+            }
+            const payload = await response.json();
+            const template = payload.configuration;
+            cacheTemplateDetail(template);
+            if (linkOnly) {
+              insertLinkedTemplatePlaceholder(template);
+            } else {
+              appendTemplateCommands(template.commands || "", template.dynamic_values || [], template.name);
+            }
+            hideModal(elements.templateInsertModal);
+          } catch (error) {
+            showAlert(error.message || "Failed to use template.");
+          }
+        });
+      }
+
+      if (elements.exportConfigBtn) {
+        elements.exportConfigBtn.addEventListener("click", exportConfiguration);
+      }
+
+      if (elements.lineEditorList) {
+        elements.lineEditorList.addEventListener("click", (event) => {
+          const button = event.target.closest("[data-line-action]");
+          if (!button) return;
+          const index = Number(button.dataset.lineIndex);
+          if (Number.isNaN(index)) return;
+          const action = button.dataset.lineAction;
+          if (action === "add-above") {
+            insertLineAt(index);
+          } else if (action === "add-below") {
+            insertLineAt(index + 1);
+          } else if (action === "add-value") {
+            openLineValuePicker(index);
+          } else if (action === "confirm-add-value") {
+            const pickerInput = elements.lineEditorList?.querySelector(
+              `.line-value-picker-input[data-line-index="${index}"]`
+            );
+            insertDynamicValueAtLine(index, pickerInput?.value || "");
+          } else if (action === "cancel-add-value") {
+            closeLineValuePicker();
+          } else if (action === "move-up") {
+            moveLine(index, -1);
+          } else if (action === "move-down") {
+            moveLine(index, 1);
+          } else if (action === "delete") {
+            removeLine(index);
+          } else if (action === "undo") {
+            undoRemoveLine(index);
+          }
+        });
+
+        elements.lineEditorList.addEventListener("input", (event) => {
+          const input = event.target.closest(".line-input");
+          if (!input) return;
+          const index = Number(input.dataset.lineIndex);
+          if (Number.isNaN(index)) return;
+          updateLineText(index, input.value);
+          syncInlineRender(input);
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+        });
+
+        elements.lineEditorList.addEventListener("keydown", (event) => {
+          const lineInput = event.target.closest(".line-input");
+          if (lineInput) {
+            const index = Number(lineInput.dataset.lineIndex);
+            if (Number.isNaN(index)) return;
+            if (attemptAutoClosePlaceholder(lineInput, event)) {
+              updateLineText(index, lineInput.value);
+              syncInlineRender(lineInput);
+              schedulePreviewUpdate();
+              scheduleDiffUpdate();
+              return;
+            }
+            if (event.key === "Tab" && !event.shiftKey && attemptTabPlaceholderCompletion(lineInput)) {
+              event.preventDefault();
+              updateLineText(index, lineInput.value);
+              syncInlineRender(lineInput);
+              schedulePreviewUpdate();
+              scheduleDiffUpdate();
+              return;
+            }
+          }
+          const pickerInput = event.target.closest(".line-value-picker-input");
+          if (pickerInput) {
+            const index = Number(pickerInput.dataset.lineIndex);
+            if (Number.isNaN(index)) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              insertDynamicValueAtLine(index, pickerInput.value || "");
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              closeLineValuePicker();
+            } else if (event.key === "Tab" && !event.shiftKey && attemptTabPlaceholderCompletion(pickerInput)) {
+              event.preventDefault();
+            }
+          }
+        });
+
+        elements.lineEditorList.addEventListener("focusin", (event) => {
+          const input = event.target.closest(".line-input");
+          if (!input) return;
+          const index = Number(input.dataset.lineIndex);
+          if (Number.isNaN(index)) return;
+          setActiveLine(index, input);
+        });
+      }
+
+      if (elements.editCommands) {
+        elements.editCommands.addEventListener("input", () => {
+          schedulePreviewUpdate();
+          scheduleDiffUpdate();
+        });
+        elements.editCommands.addEventListener("keydown", (event) => {
+          const textarea = elements.editCommands;
+          if (!textarea) return;
+          if (attemptAutoClosePlaceholder(textarea, event)) {
+            schedulePreviewUpdate();
+            scheduleDiffUpdate();
+            return;
+          }
+          if (event.key === "Tab" && !event.shiftKey && attemptTabPlaceholderCompletion(textarea)) {
+            event.preventDefault();
+            schedulePreviewUpdate();
+            scheduleDiffUpdate();
+          }
+        });
+      }
+
+      if (elements.dynamicValuesList) {
+        elements.dynamicValuesList.addEventListener("input", (event) => {
+          const input = event.target;
+          const id = input.dataset.valueId;
+          if (!id) return;
+          const entry = state.dynamicValues.find((item) => item.id === id);
+          if (!entry) return;
+          if (input.classList.contains("dv-name")) {
+            entry.name = input.value.trim();
+            updateDynamicNameOptions();
+            if (state.editMode === "line") {
+              renderLineEditor();
+            }
+          } else if (input.classList.contains("dv-description")) {
+            entry.description = input.value;
+          } else if (input.classList.contains("dv-sample")) {
+            entry.sample_value = input.value;
+          }
+          schedulePreviewUpdate();
+        });
+
+        elements.dynamicValuesList.addEventListener("click", (event) => {
+          const insertBtn = event.target.closest("[data-dynamic-insert]");
+          if (insertBtn) {
+            const id = insertBtn.dataset.dynamicInsert;
+            const entry = state.dynamicValues.find((item) => item.id === id);
+            if (entry && entry.name) {
+              insertPlaceholder(entry.name);
+            }
+            return;
+          }
+          const removeBtn = event.target.closest("[data-dynamic-remove]");
+          if (removeBtn) {
+            const id = removeBtn.dataset.dynamicRemove;
+            state.dynamicValues = state.dynamicValues.filter((item) => item.id !== id);
+            renderDynamicValues();
+            if (state.editMode === "line") {
+              renderLineEditor();
+            }
+            schedulePreviewUpdate();
+            scheduleDiffUpdate();
+          }
+        });
+      }
+
+      if (elements.dynamicValueSearchInput) {
+        elements.dynamicValueSearchInput.addEventListener("input", (event) => {
+          state.dynamicValueQuery = event.target.value || "";
+          state.dynamicPage = 1;
+          renderDynamicValues();
+        });
+      }
+
+      if (elements.dynamicValuesPrevBtn) {
+        elements.dynamicValuesPrevBtn.addEventListener("click", () => {
+          state.dynamicPage = Math.max(1, state.dynamicPage - 1);
+          renderDynamicValues();
+        });
+      }
+
+      if (elements.dynamicValuesNextBtn) {
+        elements.dynamicValuesNextBtn.addEventListener("click", () => {
+          state.dynamicPage += 1;
+          renderDynamicValues();
+        });
+      }
+
+      if (elements.createDynamicValueBtn) {
+        elements.createDynamicValueBtn.addEventListener("click", () => {
+          if (!canManage) return;
+          createDynamicValue();
+        });
+      }
+
+      if (elements.previewToggle) {
+        elements.previewToggle.addEventListener("change", renderPreview);
+      }
+
+      if (elements.compareBtn) {
+        elements.compareBtn.addEventListener("click", loadCompareVersion);
+      }
+
+      if (elements.compareVersionSelect) {
+        elements.compareVersionSelect.addEventListener("change", () => {
+          if (elements.compareVersionSelect.value) {
+            loadCompareVersion();
+          } else {
+            clearCompare("Select a version to compare.");
+          }
+        });
+      }
+
+      if (elements.saveScriptBtn) {
+        elements.saveScriptBtn.addEventListener("click", saveScript);
+      }
+
+      if (elements.resetScriptBtn) {
+        elements.resetScriptBtn.addEventListener("click", resetForm);
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const initialScriptId = params.get("config");
+      const isNewMode = params.get("new") === "1";
+
+      if (initialScriptId) {
+        loadScript(initialScriptId);
+      } else if (isNewMode) {
+        clearAlert();
+        state.currentId = null;
+        state.currentDetail = null;
+        state.initialCommands = "";
+        state.initialDynamicValues = [];
+        setMode(true);
+        clearForm();
+        setFormVisibility(true);
+        updateSubtitle("Create a new configuration in the workspace.");
+        setActionsEnabled(canManage);
+      } else {
+        setFormVisibility(false);
+        updateSubtitle("Select a configuration to edit or create a new one.");
+        setActionsEnabled(false);
+      }
+
+      if (!canManage) {
+        showAlert("You have read-only access in Configuration Workspace.", "info");
+      }
+    })();
+  </script>
+{% endblock %}
+

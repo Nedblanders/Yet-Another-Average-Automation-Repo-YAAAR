@@ -1,0 +1,2154 @@
+{% extends 'base.html' %}
+{% block title %}IP Address Manager{% endblock %}
+
+{% block main %}
+  <div class="container script-manager-page ipam-manager-page">
+    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">IP Address Manager</h1>
+        <p class="text-muted mb-0">Manage IPv4 networks, VLSM subnet drilldown, reservations, and scans.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-outline-secondary" id="refreshIpamBtn">
+          <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+        </button>
+        <a class="btn btn-outline-secondary" href="{{ url_for('main.ipam_export_networks_csv') }}">
+          <i class="bi bi-download me-1"></i>Export All Networks
+        </a>
+        {% if can_manage %}
+          <button type="button" class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#createNetworkModal">
+            <i class="bi bi-plus-square me-1"></i>New Network
+          </button>
+        {% endif %}
+      </div>
+    </div>
+
+    <div id="ipamAlert" class="alert d-none" role="alert"></div>
+
+    <div class="row g-4 script-manager-layout ipam-manager-layout" id="ipamLayout">
+      <div class="col-12 col-xl-5 script-list-col">
+        <div class="card shadow-sm h-100 config-list-card">
+          <div class="config-list-rail" id="ipamRail" aria-hidden="true">
+            <button type="button" class="btn btn-outline-secondary btn-sm config-list-rail-btn" id="expandIpamListBtn" title="Expand list">
+              <i class="bi bi-chevron-double-right"></i>
+              <span class="visually-hidden">Expand network list</span>
+            </button>
+            <div class="config-list-rail-label">Network Browser</div>
+          </div>
+          <div class="card-body config-list-body">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-3">
+              <div>
+                <h2 class="h5 mb-1">Networks</h2>
+                <div class="text-muted small" id="networkCountLabel">{{ networks|length }} total</div>
+              </div>
+              <div class="d-flex flex-column gap-2 align-self-stretch">
+                <div class="btn-group btn-group-sm" role="group" aria-label="Browser mode">
+                  <button type="button" class="btn btn-outline-secondary active" id="networkModeBtn">Networks</button>
+                  <button type="button" class="btn btn-outline-secondary" id="collectionModeBtn">Collections</button>
+                </div>
+                <div class="input-group input-group-sm">
+                  <span class="input-group-text"><i class="bi bi-search"></i></span>
+                  <input type="text" class="form-control" id="networkSearchInput" placeholder="Search network, VRF, collection, or IP">
+                </div>
+                {% if can_manage %}
+                  <div class="d-flex flex-wrap gap-2 justify-content-md-end">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="addCollectionBtn">
+                      <i class="bi bi-collection me-1"></i>Add Collection
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="editCollectionBtn" disabled>
+                      <i class="bi bi-pencil-square me-1"></i>Edit Collection
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="editNetworkBtn" disabled>
+                      <i class="bi bi-pencil-square me-1"></i>Edit Network
+                    </button>
+                  </div>
+                {% endif %}
+              </div>
+            </div>
+            <div class="table-responsive ipam-network-list">
+              <table class="table table-sm table-hover align-middle resizable-table script-table ipam-network-table mb-0">
+                <colgroup>
+                  <col style="width: 56%">
+                  <col style="width: 14%">
+                  <col style="width: 14%">
+                  <col style="width: 10%">
+                  <col style="width: 6%">
+                </colgroup>
+                <thead class="table-dark">
+                  <tr>
+                    <th scope="col" class="ipam-network-col-network">Network</th>
+                    <th scope="col" class="ipam-network-col-vrf text-nowrap">VRF</th>
+                    <th scope="col" class="ipam-network-col-site text-nowrap">Site</th>
+                    <th scope="col" class="ipam-network-col-vlan text-nowrap">VLAN</th>
+                    <th scope="col" class="ipam-network-col-actions text-end">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="networkListPanel">
+                  <tr><td colspan="5" class="text-muted py-3">No networks loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-xl-7 script-detail-col">
+        <div class="card shadow-sm h-100">
+          <div class="card-body d-flex flex-column">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start gap-2 mb-3">
+              <div>
+                <h2 class="h5 mb-1" id="networkTitle">Select a network</h2>
+                <p class="text-muted mb-0" id="networkSubtitle">Choose a network from the list.</p>
+              </div>
+              <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="toggleIpamListBtn">
+                  <i class="bi bi-layout-sidebar-inset" id="toggleIpamIcon"></i>
+                  <span class="d-none d-sm-inline" id="toggleIpamLabel">Compact list</span>
+                </button>
+                {% if can_manage %}
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="addToCollectionBtn" disabled>
+                    <i class="bi bi-folder-plus me-1"></i>Add to Collection
+                  </button>
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="quickReserveBtn" disabled>
+                    <i class="bi bi-lightning-charge me-1"></i>Quick Reserve
+                  </button>
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="dhcpRangeBtn" disabled>
+                    <i class="bi bi-broadcast-pin me-1"></i>DHCP Range
+                  </button>
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="scanNetworkBtn" disabled>
+                    <i class="bi bi-broadcast me-1"></i>Ping Scan
+                  </button>
+                  <button type="button" class="btn btn-outline-secondary btn-sm" id="addIpBtn" disabled>
+                    <i class="bi bi-plus-lg me-1"></i>Add IP
+                  </button>
+                  <button type="button" class="btn btn-outline-danger btn-sm" id="deleteNetworkBtn" disabled>
+                    <i class="bi bi-trash me-1"></i>Delete Network
+                  </button>
+                {% endif %}
+                <a class="btn btn-outline-secondary btn-sm disabled" id="exportCurrentBtn" href="#" aria-disabled="true">
+                  <i class="bi bi-download me-1"></i>Export Current
+                </a>
+              </div>
+            </div>
+
+            <div id="networkDetailEmpty" class="flex-grow-1 d-flex align-items-center justify-content-center text-muted text-center">
+              <div>
+                <i class="bi bi-diagram-2 fs-2 mb-2"></i>
+                <div>Select a network to load address rows.</div>
+              </div>
+            </div>
+
+            <div id="networkDetailContent" class="d-none">
+              <div class="row g-2 mb-3 small" id="networkSummary"></div>
+
+              <div class="row g-2 align-items-end mb-3">
+                <div class="col-12 col-lg-5">
+                  <label class="form-label mb-1" for="ipSearchInput">Search addresses</label>
+                  <input type="search" id="ipSearchInput" class="form-control" placeholder="Search IP, hostname, comments">
+                </div>
+                <div class="col-6 col-lg-2">
+                  <label class="form-label mb-1" for="ipFilterSelect">Filter</label>
+                  <select id="ipFilterSelect" class="form-select">
+                    <option value="all" selected>All</option>
+                    <option value="free">Free</option>
+                    <option value="not_free">Not free</option>
+                  </select>
+                </div>
+                <div class="col-6 col-lg-2">
+                  <label class="form-label mb-1" for="ipPageSize">Rows</label>
+                  <select id="ipPageSize" class="form-select">
+                    <option value="25" selected>25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                    <option value="255">255</option>
+                  </select>
+                </div>
+                <div class="col-12 col-lg-3 text-lg-end">
+                  <div class="small text-muted" id="ipSummaryText">Showing 0</div>
+                </div>
+              </div>
+              {% if can_manage %}
+                <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+                  <div class="small text-muted" id="bulkSelectionCount">0 selected</div>
+                  <div class="d-flex flex-wrap gap-2">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="bulkReleaseBtn" disabled>Bulk Release</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="bulkClearBtn" disabled>Bulk Clear</button>
+                  </div>
+                </div>
+              {% endif %}
+
+              <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle ipam-address-table">
+                  <colgroup>
+                    {% if can_manage %}
+                      <col style="width: 2.5%;">
+                    {% endif %}
+                    <col class="ipam-col-ip">
+                    <col class="ipam-col-hostname">
+                    <col class="ipam-col-status">
+                    <col class="ipam-col-flags">
+                    <col class="ipam-col-updated">
+                    <col class="ipam-col-comments">
+                    <col class="ipam-col-ping">
+                    <col class="ipam-col-actions">
+                  </colgroup>
+                  <thead class="table-dark">
+                    <tr>
+                      {% if can_manage %}
+                        <th class="text-center" style="width: 1%;">
+                          <input class="form-check-input" type="checkbox" id="ipSelectAll" aria-label="Select all visible addresses">
+                        </th>
+                      {% endif %}
+                      <th class="ipam-col-ip">IP Address</th>
+                      <th class="ipam-col-hostname">Hostname</th>
+                      <th class="ipam-col-status">Status</th>
+                      <th class="ipam-col-flags">Flags</th>
+                      <th class="ipam-col-updated text-nowrap">Updated</th>
+                      <th class="ipam-col-comments">Comments</th>
+                      <th class="ipam-col-ping text-nowrap">Last Ping</th>
+                      <th class="ipam-col-actions text-nowrap"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="ipTableBody">
+                    <tr><td colspan="{{ 9 if can_manage else 8 }}" class="text-muted py-3">No network selected.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mt-3">
+                <div class="small text-muted" id="ipPageInfo"></div>
+                <ul class="pagination pagination-sm mb-0" id="ipPagination"></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {% if can_manage %}
+    <div class="modal fade" id="createNetworkModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="createNetworkForm">
+            <div class="modal-header">
+              <h5 class="modal-title">Create Network</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="row g-2">
+                <div class="col-12 col-md-6">
+                  <label class="form-label" for="newNetworkAddress">Network address</label>
+                  <input type="text" class="form-control" id="newNetworkAddress" placeholder="192.168.1.0" required>
+                </div>
+                <div class="col-12 col-md-6">
+                  <label class="form-label" for="newSubnetMask">Subnet mask</label>
+                  <input type="text" class="form-control" id="newSubnetMask" placeholder="255.255.255.0" required>
+                </div>
+                <div class="col-12 col-md-4">
+                  <label class="form-label" for="newVlan">VLAN</label>
+                  <input type="number" class="form-control" id="newVlan" min="1" max="4094">
+                </div>
+                <div class="col-12 col-md-8">
+                  <label class="form-label" for="newVrf">VRF</label>
+                  <input type="text" class="form-control" id="newVrf">
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="newSiteId">Site</label>
+                  <select id="newSiteId" class="form-select">
+                    <option value="">No site</option>
+                    {% for site in sites %}
+                      <option value="{{ site.id }}">{{ site.name }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="newDescription">Description</label>
+                  <input type="text" class="form-control" id="newDescription">
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="newParentNetwork">Parent network (VLSM)</label>
+                  <select id="newParentNetwork" class="form-select">
+                    <option value="">Auto-detect or none</option>
+                  </select>
+                </div>
+                <div class="col-12 small text-muted" id="newParentPreview">Choose a parent subnet to force VLSM linking.</div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+              <button type="submit" class="btn btn-outline-secondary">Create</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="editNetworkModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="editNetworkForm">
+            <div class="modal-header">
+              <h5 class="modal-title">Edit Network</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="row g-2">
+                <div class="col-12 col-md-4">
+                  <label class="form-label" for="editNetworkVlan">VLAN</label>
+                  <input type="number" class="form-control" id="editNetworkVlan" min="1" max="4094">
+                </div>
+                <div class="col-12 col-md-8">
+                  <label class="form-label" for="editNetworkVrf">VRF</label>
+                  <input type="text" class="form-control" id="editNetworkVrf">
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="editNetworkSiteId">Site</label>
+                  <select id="editNetworkSiteId" class="form-select">
+                    <option value="">No site</option>
+                    {% for site in sites %}
+                      <option value="{{ site.id }}">{{ site.name }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="editNetworkDescription">Description</label>
+                  <input type="text" class="form-control" id="editNetworkDescription">
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+              <button type="submit" class="btn btn-outline-secondary">Save</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="createCollectionModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="createCollectionForm">
+            <div class="modal-header">
+              <h5 class="modal-title">Create Collection</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="row g-2">
+                <div class="col-12">
+                  <label class="form-label" for="collectionName">Name</label>
+                  <input type="text" class="form-control" id="collectionName" placeholder="Site A OT Subnets" required>
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="collectionDescription">Description</label>
+                  <input type="text" class="form-control" id="collectionDescription" placeholder="Optional">
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+              <button type="submit" class="btn btn-outline-secondary">
+                <i class="bi bi-collection me-1"></i>Create
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="editCollectionModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="editCollectionForm">
+            <div class="modal-header">
+              <h5 class="modal-title">Edit Collection</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="row g-2">
+                <div class="col-12">
+                  <label class="form-label" for="editCollectionName">Name</label>
+                  <input type="text" class="form-control" id="editCollectionName" required>
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="editCollectionDescription">Description</label>
+                  <input type="text" class="form-control" id="editCollectionDescription" placeholder="Optional">
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+              <button type="submit" class="btn btn-outline-secondary">
+                <i class="bi bi-save me-1"></i>Save
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="addToCollectionModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="addToCollectionForm">
+            <div class="modal-header">
+              <h5 class="modal-title">Add Network to Collection</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="small text-muted mb-3" id="addToCollectionNetworkLabel">No network selected.</div>
+              <div class="row g-2">
+                <div class="col-12">
+                  <label class="form-label" for="addToCollectionSelect">Collection</label>
+                  <select class="form-select" id="addToCollectionSelect" required>
+                    <option value="">Select a collection</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+              <button type="submit" class="btn btn-outline-secondary">
+                <i class="bi bi-folder-plus me-1"></i>Add
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="quickReserveModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="quickReserveForm">
+            <div class="modal-header">
+              <h5 class="modal-title">Quick Reserve</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="small text-muted mb-3" id="quickReserveNetworkLabel">No network selected.</div>
+              <div class="row g-2">
+                <div class="col-12 col-md-4">
+                  <label class="form-label" for="quickCount">Count</label>
+                  <input type="number" min="1" value="1" class="form-control" id="quickCount">
+                </div>
+                <div class="col-12 col-md-8">
+                  <label class="form-label" for="quickStart">Start address</label>
+                  <input type="text" class="form-control" id="quickStart" placeholder="Optional start IP">
+                </div>
+                <div class="col-12">
+                  <div class="form-check mt-1">
+                    <input class="form-check-input" type="checkbox" id="quickAutoEnrollPing">
+                    <label class="form-check-label" for="quickAutoEnrollPing">
+                      Auto-enroll reserved IPs into poller (ping only)
+                    </label>
+                  </div>
+                  <div class="form-text">Only use this for addresses you want monitored.</div>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+              <button type="submit" class="btn btn-outline-secondary">
+                <i class="bi bi-lightning-charge me-1"></i>Reserve
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="dhcpRangeModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="dhcpForm">
+            <div class="modal-header">
+              <h5 class="modal-title">DHCP Range</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <div class="small text-muted mb-3" id="dhcpNetworkLabel">No network selected.</div>
+              <div class="row g-2">
+                <div class="col-6">
+                  <label class="form-label" for="dhcpStart">Start</label>
+                  <input type="text" class="form-control" id="dhcpStart" required>
+                </div>
+                <div class="col-6">
+                  <label class="form-label" for="dhcpEnd">End</label>
+                  <input type="text" class="form-control" id="dhcpEnd" required>
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="dhcpComment">Comments</label>
+                  <input type="text" class="form-control" id="dhcpComment">
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+              <button type="submit" class="btn btn-outline-secondary">
+                <i class="bi bi-broadcast-pin me-1"></i>Reserve DHCP
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal fade" id="editIpModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <form id="editIpForm">
+            <div class="modal-header">
+              <h5 class="modal-title">Edit IP Address</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+              <input type="hidden" id="editOriginalIp">
+              <div class="row g-2">
+                <div class="col-12">
+                  <label class="form-label" for="editIpAddress">IP address</label>
+                  <input type="text" class="form-control" id="editIpAddress" required>
+                </div>
+                <div class="col-12 col-md-6">
+                  <label class="form-label" for="editIpStatus">Status</label>
+                  <select class="form-select" id="editIpStatus">
+                    <option value="in_use">In Use</option>
+                    <option value="released">Released</option>
+                    <option value="free">Free</option>
+                    <option value="warning">Warning</option>
+                  </select>
+                </div>
+                <div class="col-12 col-md-6">
+                  <label class="form-label" for="editIpHostname">Hostname</label>
+                  <input type="text" class="form-control" id="editIpHostname">
+                </div>
+                <div class="col-12">
+                  <label class="form-label" for="editIpComments">Comments</label>
+                  <input type="text" class="form-control" id="editIpComments">
+                </div>
+                <div class="col-12 d-flex flex-wrap gap-3">
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="editIpGateway">
+                    <label class="form-check-label" for="editIpGateway">Default gateway</label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="editIpDhcp">
+                    <label class="form-check-label" for="editIpDhcp">DHCP member</label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="editIpAutoEnrollPing">
+                    <label class="form-check-label" for="editIpAutoEnrollPing">Auto-enroll in poller (ping only)</label>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer justify-content-between">
+              <button type="button" class="btn btn-outline-danger" id="deleteIpBtn">Delete</button>
+              <div class="d-flex gap-2">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-outline-secondary">Save</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="modal fade" id="ipHistoryModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="ipHistoryTitle">IP Address History</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="small text-muted mb-1" id="ipHistorySubtitle">-</div>
+          <div class="small text-muted mb-3" id="ipHistoryLastPing">Last ping: -</div>
+          <div id="ipHistoryTimeline" class="ipam-history-timeline">
+            <div class="ipam-history-empty">Select an IP address to view history.</div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block code %}
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const canManage = {{ 'true' if can_manage else 'false' }};
+      const networksSeed = {{ networks|tojson }};
+      const treeSeed = {{ network_tree|tojson }};
+      const collectionsSeed = {{ collections|tojson }};
+      const selectedSeed = {{ selected_network_id|tojson }};
+      const csrfToken = document.getElementById("csrfToken")?.value || "";
+
+      const state = {
+        networks: Array.isArray(networksSeed) ? networksSeed : [],
+        tree: Array.isArray(treeSeed) ? treeSeed : [],
+        collections: Array.isArray(collectionsSeed) ? collectionsSeed : [],
+        selectedNetworkId: Number(selectedSeed || 0) || null,
+        expanded: new Set(),
+        expandedCollections: new Set(),
+        networkFilterIds: null,
+        collectionFilterQuery: "",
+        browserMode: "networks",
+        selectedCollectionId: null,
+        page: 1,
+        pageSize: 25,
+        pageCount: 1,
+        total: 0,
+        rows: [],
+        ipQuery: "",
+        ipFilter: "all",
+        listCollapsed: false,
+        selectedIps: new Set(),
+        selectionNetworkId: null,
+        expandedVlsm: new Set(),
+      };
+
+      const api = {
+        networks: "{{ url_for('main.ipam_networks') }}",
+        createNetwork: "{{ url_for('main.ipam_create_network') }}",
+        createCollection: "{{ url_for('main.ipam_create_collection') }}",
+        updateCollectionBase: "{{ url_for('main.ipam_update_collection', collection_id=0) }}".replace(/0$/, ""),
+        collectionNetworkBase: "{{ url_for('main.ipam_add_collection_network', collection_id=0) }}".replace(/0\/networks$/, ""),
+        collectionNetworkItemBase: "{{ url_for('main.ipam_remove_collection_network', collection_id=0, network_id=0) }}".replace(/0\/networks\/0$/, ""),
+        networkBase: "{{ url_for('main.ipam_network_addresses', network_id=0) }}".replace(/0\/addresses$/, ""),
+        exportBase: "{{ url_for('main.ipam_export_network_addresses_csv', network_id=0) }}".replace(/0\/addresses\.csv$/, ""),
+        search: "{{ url_for('main.ipam_search') }}",
+      };
+
+      const el = {
+        alert: document.getElementById("ipamAlert"),
+        networkCountLabel: document.getElementById("networkCountLabel"),
+        networkSearchInput: document.getElementById("networkSearchInput"),
+        networkModeBtn: document.getElementById("networkModeBtn"),
+        collectionModeBtn: document.getElementById("collectionModeBtn"),
+        networkListPanel: document.getElementById("networkListPanel"),
+        networkTitle: document.getElementById("networkTitle"),
+        networkSubtitle: document.getElementById("networkSubtitle"),
+        networkSummary: document.getElementById("networkSummary"),
+        networkDetailEmpty: document.getElementById("networkDetailEmpty"),
+        networkDetailContent: document.getElementById("networkDetailContent"),
+        exportCurrentBtn: document.getElementById("exportCurrentBtn"),
+        addCollectionBtn: document.getElementById("addCollectionBtn"),
+        editCollectionBtn: document.getElementById("editCollectionBtn"),
+        addToCollectionBtn: document.getElementById("addToCollectionBtn"),
+        quickReserveBtn: document.getElementById("quickReserveBtn"),
+        dhcpRangeBtn: document.getElementById("dhcpRangeBtn"),
+        scanNetworkBtn: document.getElementById("scanNetworkBtn"),
+        addIpBtn: document.getElementById("addIpBtn"),
+        editNetworkBtn: document.getElementById("editNetworkBtn"),
+        deleteNetworkBtn: document.getElementById("deleteNetworkBtn"),
+        ipSearchInput: document.getElementById("ipSearchInput"),
+        ipFilterSelect: document.getElementById("ipFilterSelect"),
+        ipPageSize: document.getElementById("ipPageSize"),
+        ipSummaryText: document.getElementById("ipSummaryText"),
+        ipTableBody: document.getElementById("ipTableBody"),
+        ipPageInfo: document.getElementById("ipPageInfo"),
+        ipPagination: document.getElementById("ipPagination"),
+        ipSelectAll: document.getElementById("ipSelectAll"),
+        bulkReleaseBtn: document.getElementById("bulkReleaseBtn"),
+        bulkClearBtn: document.getElementById("bulkClearBtn"),
+        bulkSelectionCount: document.getElementById("bulkSelectionCount"),
+        refreshIpamBtn: document.getElementById("refreshIpamBtn"),
+        toggleIpamListBtn: document.getElementById("toggleIpamListBtn"),
+        toggleIpamIcon: document.getElementById("toggleIpamIcon"),
+        toggleIpamLabel: document.getElementById("toggleIpamLabel"),
+        expandIpamListBtn: document.getElementById("expandIpamListBtn"),
+        ipamLayout: document.getElementById("ipamLayout"),
+        quickReserveForm: document.getElementById("quickReserveForm"),
+        quickReserveNetworkLabel: document.getElementById("quickReserveNetworkLabel"),
+        quickCount: document.getElementById("quickCount"),
+        quickStart: document.getElementById("quickStart"),
+        quickAutoEnrollPing: document.getElementById("quickAutoEnrollPing"),
+        dhcpForm: document.getElementById("dhcpForm"),
+        dhcpNetworkLabel: document.getElementById("dhcpNetworkLabel"),
+        dhcpStart: document.getElementById("dhcpStart"),
+        dhcpEnd: document.getElementById("dhcpEnd"),
+        dhcpComment: document.getElementById("dhcpComment"),
+        createNetworkForm: document.getElementById("createNetworkForm"),
+        newNetworkAddress: document.getElementById("newNetworkAddress"),
+        newSubnetMask: document.getElementById("newSubnetMask"),
+        newVlan: document.getElementById("newVlan"),
+        newVrf: document.getElementById("newVrf"),
+        newSiteId: document.getElementById("newSiteId"),
+        newDescription: document.getElementById("newDescription"),
+        newParentNetwork: document.getElementById("newParentNetwork"),
+        newParentPreview: document.getElementById("newParentPreview"),
+        editNetworkForm: document.getElementById("editNetworkForm"),
+        editNetworkVlan: document.getElementById("editNetworkVlan"),
+        editNetworkVrf: document.getElementById("editNetworkVrf"),
+        editNetworkSiteId: document.getElementById("editNetworkSiteId"),
+        editNetworkDescription: document.getElementById("editNetworkDescription"),
+        createCollectionForm: document.getElementById("createCollectionForm"),
+        collectionName: document.getElementById("collectionName"),
+        collectionDescription: document.getElementById("collectionDescription"),
+        editCollectionForm: document.getElementById("editCollectionForm"),
+        editCollectionName: document.getElementById("editCollectionName"),
+        editCollectionDescription: document.getElementById("editCollectionDescription"),
+        addToCollectionForm: document.getElementById("addToCollectionForm"),
+        addToCollectionNetworkLabel: document.getElementById("addToCollectionNetworkLabel"),
+        addToCollectionSelect: document.getElementById("addToCollectionSelect"),
+        editIpForm: document.getElementById("editIpForm"),
+        editOriginalIp: document.getElementById("editOriginalIp"),
+        editIpAddress: document.getElementById("editIpAddress"),
+        editIpStatus: document.getElementById("editIpStatus"),
+        editIpHostname: document.getElementById("editIpHostname"),
+        editIpComments: document.getElementById("editIpComments"),
+        editIpGateway: document.getElementById("editIpGateway"),
+        editIpDhcp: document.getElementById("editIpDhcp"),
+        editIpAutoEnrollPing: document.getElementById("editIpAutoEnrollPing"),
+        deleteIpBtn: document.getElementById("deleteIpBtn"),
+        ipHistoryTitle: document.getElementById("ipHistoryTitle"),
+        ipHistorySubtitle: document.getElementById("ipHistorySubtitle"),
+        ipHistoryLastPing: document.getElementById("ipHistoryLastPing"),
+        ipHistoryTimeline: document.getElementById("ipHistoryTimeline"),
+      };
+
+      const modal = (id) => {
+        const node = document.getElementById(id);
+        if (!node || !window.bootstrap) return null;
+        return bootstrap.Modal.getOrCreateInstance(node);
+      };
+
+      const notify = (kind, message) => {
+        if (!el.alert) return;
+        el.alert.className = `alert alert-${kind}`;
+        el.alert.textContent = message;
+      };
+
+      const clearNotify = () => {
+        if (!el.alert) return;
+        el.alert.className = "alert d-none";
+        el.alert.textContent = "";
+      };
+
+      const selectedNetwork = () => state.networks.find((n) => Number(n.id) === Number(state.selectedNetworkId)) || null;
+      const selectedCollection = () => state.collections.find((c) => Number(c.id) === Number(state.selectedCollectionId)) || null;
+      const networkById = (id) => state.networks.find((n) => Number(n.id) === Number(id)) || null;
+      const isDescendantNetwork = (candidateId, ancestorId) => {
+        const ancestor = Number(ancestorId);
+        let current = networkById(candidateId);
+        const seen = new Set();
+        while (current && current.parent_network_id) {
+          const parentId = Number(current.parent_network_id);
+          if (!parentId || seen.has(parentId)) break;
+          if (parentId === ancestor) return true;
+          seen.add(parentId);
+          current = networkById(parentId);
+        }
+        return false;
+      };
+      const expandedChildIdsFor = (ancestorId) => state.networks
+        .filter((n) => {
+          const id = Number(n.id);
+          const expanded = state.expandedVlsm.has(id) || state.expanded.has(id);
+          return expanded && isDescendantNetwork(id, Number(ancestorId));
+        })
+        .map((n) => Number(n.id));
+      const headers = () => ({ "Content-Type": "application/json", "X-CSRFToken": csrfToken });
+
+      const flattenTree = (nodes, depth = 0, parentVisible = true) => {
+        const out = [];
+        (nodes || []).forEach((node) => {
+          const children = Array.isArray(node.children) ? node.children : [];
+          const expanded = children.length ? state.expanded.has(node.id) : false;
+          out.push({ node, depth, parentVisible, children, expanded });
+          out.push(...flattenTree(children, depth + 1, parentVisible && expanded));
+        });
+        return out;
+      };
+
+      const renderParentSelect = () => {
+        if (!el.newParentNetwork) return;
+        const options = ["<option value=\"\">Auto-detect or none</option>"];
+        state.networks.forEach((n) => {
+          const vrf = n.vrf ? ` | VRF ${n.vrf}` : "";
+          options.push(`<option value=\"${n.id}\">${n.cidr}${vrf}</option>`);
+        });
+        el.newParentNetwork.innerHTML = options.join("");
+      };
+
+      const renderCollectionSelect = () => {
+        if (!el.addToCollectionSelect) return;
+        const sorted = [...state.collections].sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+        const options = ["<option value=\"\">Select a collection</option>"];
+        sorted.forEach((collection) => {
+          options.push(`<option value=\"${collection.id}\">${collection.name}</option>`);
+        });
+        el.addToCollectionSelect.innerHTML = options.join("");
+      };
+
+      const renderNetworks = () => {
+        if (el.networkModeBtn) el.networkModeBtn.classList.toggle("active", state.browserMode === "networks");
+        if (el.collectionModeBtn) el.collectionModeBtn.classList.toggle("active", state.browserMode === "collections");
+        if (state.browserMode === "collections") {
+          const query = (state.collectionFilterQuery || "").trim().toLowerCase();
+          const sortedCollections = [...state.collections].sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+          el.networkListPanel.innerHTML = "";
+          let shownCollections = 0;
+          sortedCollections.forEach((collection) => {
+            const collectionId = Number(collection.id || 0);
+            const collectionName = String(collection.name || "");
+            const collectionDescription = String(collection.description || "");
+            const collectionHaystack = `${collectionName} ${collectionDescription}`.toLowerCase();
+            const networksInCollection = Array.isArray(collection.networks) ? collection.networks : [];
+            const matchingNetworks = query
+              ? networksInCollection.filter((n) => {
+                const haystack = [
+                  String(n.cidr || ""),
+                  String(n.network_address || ""),
+                  String(n.vrf || ""),
+                  String(n.site_name || ""),
+                  String(n.description || ""),
+                ].join(" ").toLowerCase();
+                return haystack.includes(query);
+              })
+              : networksInCollection;
+            const collectionMatches = !query || collectionHaystack.includes(query);
+            if (!collectionMatches && !matchingNetworks.length) return;
+            shownCollections += 1;
+            const hasChildren = networksInCollection.length > 0;
+            const expanded = state.expandedCollections.has(collectionId);
+            const collectionActive = Number(state.selectedCollectionId) === collectionId;
+            const forceShowChildren = Boolean(query);
+            const showChildren = forceShowChildren ? matchingNetworks : (expanded ? networksInCollection : []);
+            const toggle = hasChildren
+              ? `<button type=\"button\" class=\"btn btn-sm p-0 me-2 ipam-tree-toggle\" data-collection-expand=\"${collectionId}\" aria-label=\"${expanded ? "Collapse" : "Expand"} collection\">
+                   <i class=\"bi ${expanded ? "bi-chevron-down" : "bi-chevron-right"}\"></i>
+                 </button>`
+              : "<span class=\"ipam-tree-spacer me-2\"></span>";
+            const collectionRow = document.createElement("tr");
+            collectionRow.className = `ipam-network-row${collectionActive ? " is-active" : ""}`;
+            collectionRow.setAttribute("data-select-collection", String(collectionId));
+            collectionRow.innerHTML = `
+              <td class=\"ipam-network-col-network\">
+                <div class=\"d-flex align-items-start gap-2 py-1\">
+                  ${toggle}
+                  <div class=\"flex-grow-1\">
+                    <div class=\"fw-semibold ipam-network-primary\"><i class=\"bi bi-folder2-open me-1\"></i>${collectionName}</div>
+                    <div class=\"small text-muted ipam-network-secondary\">${collectionDescription || "No description"}</div>
+                  </div>
+                </div>
+              </td>
+              <td class=\"small text-muted text-nowrap ipam-network-col-vrf\">${networksInCollection.length} net</td>
+              <td class=\"small text-muted text-nowrap ipam-network-col-site\">-</td>
+              <td class=\"small text-muted text-nowrap ipam-network-col-vlan\">-</td>
+              <td class=\"text-end ipam-network-col-actions\">
+                ${canManage ? `<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-edit-collection=\"${collectionId}\" title=\"Edit collection\">
+                  <i class=\"bi bi-pencil-square\" aria-hidden=\"true\"></i>
+                  <span class=\"visually-hidden\">Edit collection</span>
+                </button>` : "<span class=\"text-muted\">-</span>"}
+              </td>
+            `;
+            el.networkListPanel.appendChild(collectionRow);
+            showChildren.forEach((n) => {
+              const active = Number(n.id) === Number(state.selectedNetworkId);
+              const childRow = document.createElement("tr");
+              childRow.className = `ipam-network-row${active ? " is-active" : ""}`;
+              childRow.setAttribute("data-select", String(n.id));
+              childRow.innerHTML = `
+                <td class=\"ipam-network-col-network\">
+                  <div class=\"d-flex align-items-start py-1\" style=\"padding-left:16px;\">
+                    <span class=\"ipam-tree-spacer me-2\"></span>
+                    <button type=\"button\" class=\"btn p-0 text-start text-decoration-none flex-grow-1 ipam-network-select\" data-select=\"${n.id}\">
+                      <div class=\"fw-semibold ipam-network-primary\">${n.cidr}</div>
+                      <div class=\"small text-muted ipam-network-secondary\">${n.description || "No description"}</div>
+                    </button>
+                  </div>
+                </td>
+                <td class=\"small text-muted text-nowrap ipam-network-col-vrf\">${n.vrf || "-"}</td>
+                <td class=\"small text-muted text-nowrap ipam-network-col-site\">${n.site_name || "-"}</td>
+                <td class=\"small text-muted text-nowrap ipam-network-col-vlan\">${n.vlan || "-"}</td>
+                <td class=\"text-end ipam-network-col-actions\">
+                  ${canManage ? `<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-remove-from-collection=\"${collectionId}:${n.id}\" title=\"Remove from collection\">
+                    <i class=\"bi bi-dash-circle\" aria-hidden=\"true\"></i>
+                    <span class=\"visually-hidden\">Remove from collection</span>
+                  </button>` : "<span class=\"text-muted\">-</span>"}
+                </td>
+              `;
+              el.networkListPanel.appendChild(childRow);
+            });
+          });
+          if (!shownCollections) {
+            el.networkListPanel.innerHTML = "<tr><td colspan=\"5\" class=\"text-muted py-3\">No matching collections.</td></tr>";
+          }
+          el.networkCountLabel.textContent = `${shownCollections} collection${shownCollections === 1 ? "" : "s"} shown`;
+          return;
+        }
+
+        const rows = flattenTree(state.tree).filter((entry) => entry.parentVisible).filter((entry) => {
+          if (!state.networkFilterIds) return true;
+          return state.networkFilterIds.has(Number(entry.node.id));
+        });
+        el.networkListPanel.innerHTML = "";
+        if (!rows.length) {
+          el.networkListPanel.innerHTML = "<tr><td colspan=\"5\" class=\"text-muted py-3\">No matching networks.</td></tr>";
+        } else {
+          rows.forEach((entry) => {
+            const n = entry.node;
+            const active = Number(n.id) === Number(state.selectedNetworkId);
+            const hasChildren = entry.children.length > 0;
+            const toggle = hasChildren
+              ? `<button type=\"button\" class=\"btn btn-sm p-0 me-2 ipam-tree-toggle\" data-expand=\"${n.id}\" aria-label=\"${entry.expanded ? "Collapse" : "Expand"} subnet\">
+                   <i class=\"bi ${entry.expanded ? "bi-chevron-down" : "bi-chevron-right"}\"></i>
+                 </button>`
+              : "<span class=\"ipam-tree-spacer me-2\"></span>";
+            const row = document.createElement("tr");
+            row.className = `ipam-network-row${active ? " is-active" : ""}`;
+            row.setAttribute("data-select", String(n.id));
+            row.innerHTML = `
+              <td class=\"ipam-network-col-network\">
+                <div class=\"d-flex align-items-start py-1\" style=\"padding-left:${entry.depth * 16}px;\">
+                  ${toggle}
+                  <button type=\"button\" class=\"btn p-0 text-start text-decoration-none flex-grow-1 ipam-network-select\" data-select=\"${n.id}\">
+                    <div class=\"fw-semibold ipam-network-primary\">${n.cidr}</div>
+                    <div class=\"small text-muted ipam-network-secondary\">${n.description || "No description"}</div>
+                  </button>
+                </div>
+              </td>
+              <td class=\"small text-muted text-nowrap ipam-network-col-vrf\">${n.vrf || "-"}</td>
+              <td class=\"small text-muted text-nowrap ipam-network-col-site\">${n.site_name || "-"}</td>
+              <td class=\"small text-muted text-nowrap ipam-network-col-vlan\">${n.vlan || "-"}</td>
+              <td class=\"text-end ipam-network-col-actions\"><span class=\"text-muted\">-</span></td>
+            `;
+            el.networkListPanel.appendChild(row);
+          });
+        }
+        const count = state.networkFilterIds ? state.networkFilterIds.size : state.networks.length;
+        el.networkCountLabel.textContent = `${count} shown`;
+      };
+
+      const renderSummary = () => {
+        const n = selectedNetwork();
+        if (!n) return;
+        const data = [
+          { label: "Hosts", value: n.host_count || 0, icon: "bi-diagram-3" },
+          { label: "In use", value: n.in_use_count || 0, icon: "bi-check-circle" },
+          { label: "Released", value: n.released_count || 0, icon: "bi-arrow-counterclockwise" },
+          { label: "Warning", value: n.warning_count || 0, icon: "bi-exclamation-triangle" },
+          { label: "Free", value: n.free_count || 0, icon: "bi-circle" },
+        ];
+        el.networkSummary.innerHTML = data.map((item) => `
+          <div class=\"col-6 col-md-4 col-xl-2\">
+            <div class=\"border rounded-3 p-2 h-100 bg-light-subtle\">
+              <div class=\"d-flex justify-content-between align-items-start gap-2\">
+                <div class=\"text-muted text-uppercase\" style=\"font-size:0.68rem;\">${item.label}</div>
+                <i class=\"bi ${item.icon} text-muted\" aria-hidden=\"true\"></i>
+              </div>
+              <div class=\"fw-semibold\">${item.value}</div>
+            </div>
+          </div>`).join("");
+      };
+
+      const renderHeader = () => {
+        const n = selectedNetwork();
+        const c = selectedCollection();
+        if (el.editCollectionBtn) {
+          el.editCollectionBtn.disabled = !canManage || state.browserMode !== "collections" || !c;
+        }
+        if (!n) {
+          el.networkDetailEmpty.classList.remove("d-none");
+          el.networkDetailContent.classList.add("d-none");
+          el.networkTitle.textContent = "Select a network";
+          el.networkSubtitle.textContent = "Choose a network from the list.";
+          el.exportCurrentBtn.classList.add("disabled");
+          el.exportCurrentBtn.href = "#";
+          if (el.addToCollectionBtn) el.addToCollectionBtn.disabled = true;
+          if (el.addToCollectionNetworkLabel) el.addToCollectionNetworkLabel.textContent = "No network selected.";
+          if (el.quickReserveBtn) el.quickReserveBtn.disabled = true;
+          if (el.dhcpRangeBtn) el.dhcpRangeBtn.disabled = true;
+          if (el.quickReserveNetworkLabel) el.quickReserveNetworkLabel.textContent = "No network selected.";
+          if (el.dhcpNetworkLabel) el.dhcpNetworkLabel.textContent = "No network selected.";
+          if (el.scanNetworkBtn) el.scanNetworkBtn.disabled = true;
+          if (el.addIpBtn) el.addIpBtn.disabled = true;
+          if (el.editNetworkBtn) el.editNetworkBtn.disabled = true;
+          if (el.deleteNetworkBtn) el.deleteNetworkBtn.disabled = true;
+          return;
+        }
+        el.networkDetailEmpty.classList.add("d-none");
+        el.networkDetailContent.classList.remove("d-none");
+        el.networkTitle.textContent = n.cidr;
+        el.networkSubtitle.textContent = `${n.vrf ? `VRF ${n.vrf}` : "Default VRF"} | Site ${n.site_name || "-"} | VLAN ${n.vlan || "-"} | ${n.description || "No description"}`;
+        el.exportCurrentBtn.classList.remove("disabled");
+        el.exportCurrentBtn.href = `${api.exportBase}${n.id}/addresses.csv`;
+        if (el.addToCollectionBtn) el.addToCollectionBtn.disabled = !canManage || !state.collections.length;
+        if (el.addToCollectionNetworkLabel) el.addToCollectionNetworkLabel.textContent = `Network: ${n.cidr}`;
+        if (el.quickReserveBtn) el.quickReserveBtn.disabled = !canManage;
+        if (el.dhcpRangeBtn) el.dhcpRangeBtn.disabled = !canManage;
+        if (el.quickReserveNetworkLabel) el.quickReserveNetworkLabel.textContent = `Network: ${n.cidr}`;
+        if (el.dhcpNetworkLabel) el.dhcpNetworkLabel.textContent = `Network: ${n.cidr}`;
+        if (el.scanNetworkBtn) el.scanNetworkBtn.disabled = !canManage;
+        if (el.addIpBtn) el.addIpBtn.disabled = !canManage;
+        if (el.editNetworkBtn) el.editNetworkBtn.disabled = !canManage;
+        if (el.deleteNetworkBtn) el.deleteNetworkBtn.disabled = !canManage;
+        renderSummary();
+      };
+
+      const renderSelectionState = () => {
+        if (!canManage) return;
+        const selectedCount = state.selectedIps.size;
+        if (el.bulkSelectionCount) {
+          el.bulkSelectionCount.textContent = `${selectedCount} selected`;
+        }
+        if (el.bulkReleaseBtn) el.bulkReleaseBtn.disabled = selectedCount === 0;
+        if (el.bulkClearBtn) el.bulkClearBtn.disabled = selectedCount === 0;
+        if (!el.ipSelectAll) return;
+        const visibleIps = state.rows.filter((r) => !r.is_unallocated && !r.read_only).map((r) => r.ip_address);
+        const checkedOnPage = visibleIps.filter((ip) => state.selectedIps.has(ip)).length;
+        el.ipSelectAll.disabled = visibleIps.length === 0;
+        el.ipSelectAll.checked = visibleIps.length > 0 && checkedOnPage === visibleIps.length;
+        el.ipSelectAll.indeterminate = checkedOnPage > 0 && checkedOnPage < visibleIps.length;
+      };
+
+      const formatUpdatedDisplay = (value) => {
+        if (!value || typeof value !== "string" || value.length < 10) return "-";
+        const monthIndex = Number(value.slice(5, 7));
+        if (!Number.isInteger(monthIndex) || monthIndex < 1 || monthIndex > 12) return "-";
+        const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const day = value.slice(8, 10);
+        const year = value.slice(2, 4);
+        return `${day} ${months[monthIndex - 1]} ${year}`;
+      };
+
+      const formatPingCompact = (value) => {
+        if (!value || typeof value !== "string" || value.length < 16) return "-";
+        return `${value.slice(8, 10)}${value.slice(11, 13)}${value.slice(14, 16)}`;
+      };
+
+      const formatHistoryDateTime = (value) => {
+        if (!value || typeof value !== "string") return "-";
+        const parsed = new Date(value);
+        if (Number.isNaN(parsed.getTime())) return "-";
+        return parsed.toLocaleString(undefined, {
+          day: "2-digit",
+          month: "short",
+          year: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      };
+
+      const renderHistoryTimeline = (payload) => {
+        if (!el.ipHistoryTimeline) return;
+        const selected = selectedNetwork();
+        const networkLabel = payload?.network_cidr || selected?.cidr || "-";
+        const ipAddress = payload?.ip_address || "-";
+        if (el.ipHistoryTitle) el.ipHistoryTitle.textContent = `IP Address History - ${ipAddress}`;
+        if (el.ipHistorySubtitle) el.ipHistorySubtitle.textContent = `Network: ${networkLabel}`;
+        const lastPing = payload?.current_last_ping_response_at || payload?.current_last_ping_checked_at || null;
+        if (el.ipHistoryLastPing) {
+          el.ipHistoryLastPing.textContent = `Last ping: ${lastPing ? formatHistoryDateTime(lastPing) : "-"}`;
+        }
+        el.ipHistoryTimeline.innerHTML = "";
+        const rows = Array.isArray(payload?.history) ? payload.history : [];
+        if (!rows.length) {
+          const empty = document.createElement("div");
+          empty.className = "ipam-history-empty";
+          empty.textContent = "No history found for this address.";
+          el.ipHistoryTimeline.appendChild(empty);
+          return;
+        }
+        rows.forEach((entry) => {
+          const item = document.createElement("div");
+          item.className = "ipam-history-item";
+
+          const head = document.createElement("div");
+          head.className = "ipam-history-head";
+          const type = document.createElement("div");
+          type.className = "ipam-history-type";
+          type.textContent = entry.event_label || "Updated";
+          const time = document.createElement("div");
+          time.className = "ipam-history-time";
+          time.textContent = formatHistoryDateTime(entry.created_at);
+          head.appendChild(type);
+          head.appendChild(time);
+          item.appendChild(head);
+
+          const body = document.createElement("div");
+          body.className = "ipam-history-body";
+          const lines = [];
+          if (entry.old_status_label && entry.new_status_label && entry.old_status_label !== entry.new_status_label) {
+            lines.push(`Status: ${entry.old_status_label} -> ${entry.new_status_label}`);
+          } else if (entry.new_status_label) {
+            lines.push(`Status: ${entry.new_status_label}`);
+          } else if (entry.old_status_label) {
+            lines.push(`Status: ${entry.old_status_label}`);
+          }
+          if (entry.hostname) lines.push(`Hostname: ${entry.hostname}`);
+          if (entry.comments) lines.push(`Comments: ${entry.comments}`);
+          const changedBy = entry.changed_by_username
+            || (entry.changed_by_user_id ? `User #${entry.changed_by_user_id}` : "System");
+          lines.push(`Changed by: ${changedBy}`);
+          if (entry.is_default_gateway) lines.push("Flag: Default gateway");
+          if (entry.is_dhcp) lines.push("Flag: DHCP");
+          if (entry.message) lines.push(entry.message);
+          const pingStamp = entry.last_ping_response_at || entry.last_ping_checked_at || null;
+          if (pingStamp) {
+            lines.push(`Last ping: ${formatHistoryDateTime(pingStamp)}`);
+          }
+          if (entry.last_ping_error) {
+            lines.push(`Ping detail: ${entry.last_ping_error}`);
+          }
+          if (!lines.length) lines.push("No additional details.");
+          lines.forEach((line) => {
+            const detail = document.createElement("div");
+            detail.textContent = line;
+            body.appendChild(detail);
+          });
+          item.appendChild(body);
+          el.ipHistoryTimeline.appendChild(item);
+        });
+      };
+
+      const loadIpHistory = async (ipAddress) => {
+        const n = selectedNetwork();
+        if (!n || !ipAddress || !el.ipHistoryTimeline) return;
+        if (el.ipHistoryTitle) el.ipHistoryTitle.textContent = `IP Address History - ${ipAddress}`;
+        if (el.ipHistorySubtitle) el.ipHistorySubtitle.textContent = `Network: ${n.cidr}`;
+        if (el.ipHistoryLastPing) el.ipHistoryLastPing.textContent = "Last ping: -";
+        el.ipHistoryTimeline.innerHTML = "<div class=\"ipam-history-empty\">Loading history...</div>";
+        modal("ipHistoryModal")?.show();
+        try {
+          const url = new URL(`${api.networkBase}${n.id}/address/history`, window.location.origin);
+          url.searchParams.set("ip_address", ipAddress);
+          const response = await fetch(url.toString());
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || payload.ok === false) {
+            throw new Error(payload.error || "Failed to load IP history.");
+          }
+          renderHistoryTimeline(payload);
+        } catch (error) {
+          notify("danger", error.message);
+          el.ipHistoryTimeline.innerHTML = `<div class="ipam-history-empty">${error.message}</div>`;
+        }
+      };
+
+      const renderRows = () => {
+        const colSpan = canManage ? 9 : 8;
+        el.ipTableBody.innerHTML = "";
+        if (!state.rows.length) {
+          el.ipTableBody.innerHTML = `<tr><td colspan=\"${colSpan}\" class=\"text-muted py-3\">No matching rows.</td></tr>`;
+        } else {
+          state.rows.forEach((r) => {
+            const flags = [];
+            if (r.is_default_gateway) flags.push("<span class=\"badge text-bg-success\">Gateway</span>");
+            if (r.is_dhcp) flags.push("<span class=\"badge text-bg-warning text-dark\">DHCP</span>");
+            if (r.auto_enroll_ping) flags.push("<span class=\"badge text-bg-info text-dark\">Auto Ping</span>");
+            if (r.has_device && r.is_enrolled) {
+              flags.push("<span class=\"badge text-bg-primary\">Enrolled</span>");
+            } else if (r.has_device && r.enrollment_state === "pending") {
+              flags.push("<span class=\"badge text-bg-warning text-dark\">Pending Enrollment</span>");
+            }
+            if (r.managed_by_child && r.child_network_cidr && r.child_address_role === "summary") {
+              flags.push(`<span class=\"badge text-bg-secondary\">${r.child_network_cidr}</span>`);
+            }
+            const updatedDisplay = formatUpdatedDisplay(r.updated_at);
+            const pingCompact = formatPingCompact(r.last_ping_response_at);
+            let action = "<span class=\"small text-muted\">View</span>";
+            const historyButton = !r.read_only
+              ? `<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-ip-history=\"${r.ip_address}\" title=\"View history\">
+                   <i class=\"bi bi-clock-history\" aria-hidden=\"true\"></i>
+                   <span class=\"visually-hidden\">View history</span>
+                 </button>`
+              : "";
+            if (r.read_only && r.managed_by_child && r.child_network_id && r.child_address_role === "summary") {
+              action = `<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-vlsm-expand=\"${r.child_network_id}\" title=\"Expand subnetwork\">
+                <i class=\"bi bi-caret-down-fill\" aria-hidden=\"true\"></i>
+                <span class=\"visually-hidden\">Expand subnetwork</span>
+              </button>`;
+            } else if (r.read_only && r.managed_by_child && r.child_network_id && r.child_address_role === "network") {
+              action = `<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-vlsm-collapse=\"${r.child_network_id}\" title=\"Collapse subnetwork\">
+                <i class=\"bi bi-caret-up-fill\" aria-hidden=\"true\"></i>
+                <span class=\"visually-hidden\">Collapse subnetwork</span>
+              </button>`;
+            } else if (r.read_only) {
+              action = "<span class=\"small text-muted\" title=\"Locked\"><i class=\"bi bi-lock\"></i></span>";
+            } else if (canManage) {
+              const actions = [];
+              if (r.is_unallocated) {
+                actions.push(`<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-reserve-ip=\"${r.ip_address}\" title=\"Reserve now\">
+                  <i class=\"bi bi-plus-lg\" aria-hidden=\"true\"></i>
+                  <span class=\"visually-hidden\">Reserve now</span>
+                </button>`);
+              } else {
+                if (r.status === "in_use") {
+                  actions.push(`<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-release-ip=\"${r.ip_address}\" title=\"Release address\">
+                    <i class=\"bi bi-dash-circle\" aria-hidden=\"true\"></i>
+                    <span class=\"visually-hidden\">Release address</span>
+                  </button>`);
+                }
+                actions.push(`<button type=\"button\" class=\"btn btn-sm btn-outline-secondary ipam-action-icon\" data-edit-ip=\"${r.ip_address}\" title=\"Edit address\">
+                  <i class=\"bi bi-pencil-square\" aria-hidden=\"true\"></i>
+                  <span class=\"visually-hidden\">Edit address</span>
+                </button>`);
+              }
+              actions.push(historyButton);
+              action = `<div class=\"d-inline-flex align-items-center gap-1\">${actions.join("")}</div>`;
+            } else if (!r.read_only) {
+              action = historyButton;
+            }
+            const checkboxCell = canManage
+              ? `<td class=\"text-center\">
+                   <input class=\"form-check-input ip-row-check\" type=\"checkbox\" data-ip=\"${r.ip_address}\" ${(r.is_unallocated || r.read_only) ? "disabled" : ""} ${state.selectedIps.has(r.ip_address) ? "checked" : ""}>
+                 </td>`
+              : "";
+            const row = document.createElement("tr");
+            row.className = `ipam-address-row ipam-address-${r.status_color || "free"}`;
+            row.innerHTML = `
+              ${checkboxCell}
+              <td class=\"fw-semibold ipam-col-ip\">${r.ip_address}</td>
+              <td class=\"ipam-col-hostname\">${r.hostname || "-"}</td>
+              <td class=\"ipam-col-status\"><span class=\"badge ipam-status-badge ipam-status-${r.status_color || "free"}\">${r.status_label || "Unknown"}</span></td>
+              <td class=\"ipam-col-flags\">${flags.join(" ") || "-"}</td>
+              <td class=\"ipam-col-updated text-nowrap\">${updatedDisplay}</td>
+              <td class=\"ipam-col-comments\">${r.comments || "-"}</td>
+              <td class=\"small ipam-col-ping text-nowrap\">${pingCompact}</td>
+              <td class=\"text-nowrap ipam-col-actions\">${action}</td>`;
+            el.ipTableBody.appendChild(row);
+          });
+        }
+        el.ipSummaryText.textContent = `${state.total} matching row${state.total === 1 ? "" : "s"}`;
+        if (!state.total) {
+          el.ipPageInfo.textContent = "Showing 0";
+        } else {
+          const start = ((state.page - 1) * state.pageSize) + 1;
+          const end = Math.min(state.total, start + state.rows.length - 1);
+          el.ipPageInfo.textContent = `Showing ${start}-${end} of ${state.total} (Page ${state.page} of ${state.pageCount})`;
+        }
+        renderSelectionState();
+      };
+
+      const renderPagination = () => {
+        el.ipPagination.innerHTML = "";
+        if (state.pageCount <= 1) return;
+        const add = (label, page, disabled, active = false) => {
+          const item = document.createElement("li");
+          item.className = `page-item${disabled ? " disabled" : ""}${active ? " active" : ""}`;
+          item.innerHTML = `<button type=\"button\" class=\"page-link\">${label}</button>`;
+          item.querySelector("button").disabled = disabled;
+          item.querySelector("button").addEventListener("click", () => {
+            if (disabled) return;
+            state.page = page;
+            loadRows();
+          });
+          el.ipPagination.appendChild(item);
+        };
+        add("Previous", Math.max(1, state.page - 1), state.page === 1);
+        const start = Math.max(1, state.page - 2);
+        const end = Math.min(state.pageCount, start + 4);
+        for (let i = start; i <= end; i += 1) add(String(i), i, false, i === state.page);
+        add("Next", Math.min(state.pageCount, state.page + 1), state.page === state.pageCount);
+      };
+
+      const loadRows = async () => {
+        const n = selectedNetwork();
+        if (!n) {
+          state.rows = [];
+          state.total = 0;
+          state.page = 1;
+          state.pageCount = 1;
+          state.selectedIps.clear();
+          state.selectionNetworkId = null;
+          renderRows();
+          renderPagination();
+          return;
+        }
+        if (state.selectionNetworkId !== Number(n.id)) {
+          state.selectedIps.clear();
+          state.selectionNetworkId = Number(n.id);
+        }
+        const url = new URL(`${api.networkBase}${n.id}/addresses`, window.location.origin);
+        url.searchParams.set("page", String(state.page));
+        url.searchParams.set("page_size", String(state.pageSize));
+        url.searchParams.set("q", state.ipQuery);
+        url.searchParams.set("filter", state.ipFilter);
+        const expandedChildIds = expandedChildIdsFor(n.id);
+        if (expandedChildIds.length) {
+          url.searchParams.set("expanded_children", expandedChildIds.join(","));
+        }
+        const response = await fetch(url.toString());
+        const payload = await response.json();
+        if (!response.ok || payload.ok === false) {
+          notify("danger", payload.error || "Failed to load addresses.");
+          return;
+        }
+        state.rows = payload.rows || [];
+        state.total = Number(payload.total || 0);
+        state.page = Number(payload.page || 1);
+        state.pageCount = Number(payload.page_count || 1);
+        const idx = state.networks.findIndex((x) => Number(x.id) === Number(n.id));
+        if (idx >= 0 && payload.network) state.networks[idx] = payload.network;
+        renderHeader();
+        renderRows();
+        renderPagination();
+      };
+
+      const refreshNetworks = async () => {
+        const response = await fetch(api.networks);
+        const payload = await response.json();
+        if (!response.ok || payload.ok === false) {
+          notify("danger", payload.error || "Failed to refresh networks.");
+          return;
+        }
+        state.networks = payload.networks || [];
+        state.tree = payload.tree || [];
+        state.collections = Array.isArray(payload.collections) ? payload.collections : [];
+        if (!state.selectedNetworkId && state.networks.length) state.selectedNetworkId = state.networks[0].id;
+        if (state.selectedNetworkId && !state.networks.some((n) => Number(n.id) === Number(state.selectedNetworkId))) {
+          state.selectedNetworkId = state.networks.length ? state.networks[0].id : null;
+          state.selectedIps.clear();
+          state.selectionNetworkId = state.selectedNetworkId ? Number(state.selectedNetworkId) : null;
+        }
+        const validIds = new Set(state.networks.map((x) => Number(x.id)));
+        state.expanded = new Set([...state.expanded].filter((id) => validIds.has(Number(id))));
+        state.expandedVlsm = new Set([...state.expandedVlsm].filter((id) => validIds.has(Number(id))));
+        const collectionIds = new Set(state.collections.map((x) => Number(x.id)));
+        state.expandedCollections = new Set(
+          [...state.expandedCollections].filter((id) => collectionIds.has(Number(id)))
+        );
+        if (state.selectedCollectionId && !collectionIds.has(Number(state.selectedCollectionId))) {
+          state.selectedCollectionId = null;
+        }
+        renderParentSelect();
+        renderCollectionSelect();
+        renderNetworks();
+        renderHeader();
+      };
+
+      const postJson = async (url, body) => {
+        const response = await fetch(url, { method: "POST", headers: headers(), body: JSON.stringify(body || {}) });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || payload.ok === false) throw new Error(payload.error || "Request failed.");
+        return payload;
+      };
+
+      const syncAutoEnrollFieldState = () => {
+        if (!el.editIpAutoEnrollPing || !el.editIpDhcp) return;
+        const isDhcp = Boolean(el.editIpDhcp.checked);
+        if (isDhcp) {
+          el.editIpAutoEnrollPing.checked = false;
+        }
+        el.editIpAutoEnrollPing.disabled = isDhcp;
+      };
+
+      const openIpModal = (row) => {
+        if (!canManage) return;
+        el.editOriginalIp.value = row?.ip_address || "";
+        el.editIpAddress.value = row?.ip_address || "";
+        el.editIpStatus.value = row?.status || "in_use";
+        el.editIpHostname.value = row?.hostname || "";
+        el.editIpComments.value = row?.comments || "";
+        el.editIpGateway.checked = Boolean(row?.is_default_gateway);
+        el.editIpDhcp.checked = Boolean(row?.is_dhcp);
+        el.editIpAutoEnrollPing.checked = Boolean(row?.auto_enroll_ping);
+        syncAutoEnrollFieldState();
+        modal("editIpModal")?.show();
+      };
+
+      const openNetworkModal = () => {
+        if (!canManage || !el.editNetworkForm) return;
+        const n = selectedNetwork();
+        if (!n) return;
+        el.editNetworkVlan.value = n.vlan || "";
+        el.editNetworkVrf.value = n.vrf || "";
+        if (el.editNetworkSiteId) el.editNetworkSiteId.value = n.site_id || "";
+        el.editNetworkDescription.value = n.description || "";
+        modal("editNetworkModal")?.show();
+      };
+
+      const openCollectionModal = (collection) => {
+        if (!canManage || !el.editCollectionForm) return;
+        if (!collection) return;
+        state.selectedCollectionId = Number(collection.id);
+        el.editCollectionName.value = collection.name || "";
+        el.editCollectionDescription.value = collection.description || "";
+        modal("editCollectionModal")?.show();
+      };
+
+      const promptAddVlsmToParentCollections = async (createdNetwork) => {
+        if (!canManage || !createdNetwork) return 0;
+        const childNetworkId = Number(createdNetwork.id || 0);
+        const parentNetworkId = Number(createdNetwork.parent_network_id || 0);
+        if (!childNetworkId || !parentNetworkId) return 0;
+        const parentCollections = state.collections.filter((collection) => (
+          Array.isArray(collection.networks)
+          && collection.networks.some((network) => Number(network.id) === parentNetworkId)
+        ));
+        if (!parentCollections.length) return 0;
+        let addedToCollections = 0;
+        for (const collection of parentCollections) {
+          const confirmed = window.confirm(
+            `Parent subnet is part of the collection: ${collection.name}\n\nDo you want to add this subnet to that collection?`
+          );
+          if (!confirmed) continue;
+          const result = await postJson(`${api.collectionNetworkBase}${collection.id}/networks`, {
+            network_id: childNetworkId,
+          });
+          if (Number(result.added_count || 0) > 0) {
+            addedToCollections += 1;
+          }
+        }
+        return addedToCollections;
+      };
+
+      el.networkListPanel.addEventListener("click", (event) => {
+        const collectionExpandBtn = event.target.closest("[data-collection-expand]");
+        if (collectionExpandBtn) {
+          const id = Number(collectionExpandBtn.getAttribute("data-collection-expand"));
+          if (state.expandedCollections.has(id)) state.expandedCollections.delete(id); else state.expandedCollections.add(id);
+          renderNetworks();
+          return;
+        }
+        const editCollectionAction = event.target.closest("[data-edit-collection]");
+        if (editCollectionAction) {
+          const id = Number(editCollectionAction.getAttribute("data-edit-collection"));
+          if (!id) return;
+          const collection = state.collections.find((c) => Number(c.id) === id) || null;
+          openCollectionModal(collection);
+          renderNetworks();
+          renderHeader();
+          return;
+        }
+        const removeFromCollectionAction = event.target.closest("[data-remove-from-collection]");
+        if (removeFromCollectionAction) {
+          if (!canManage) return;
+          const value = String(removeFromCollectionAction.getAttribute("data-remove-from-collection") || "");
+          const parts = value.split(":");
+          const collectionId = Number(parts[0] || 0);
+          const networkId = Number(parts[1] || 0);
+          if (!collectionId || !networkId) return;
+          const collection = state.collections.find((c) => Number(c.id) === collectionId) || null;
+          const network = state.networks.find((n) => Number(n.id) === networkId) || null;
+          const confirmed = window.confirm(
+            `Remove ${(network && network.cidr) || "network"} from ${(collection && collection.name) || "collection"}?`
+          );
+          if (!confirmed) return;
+          clearNotify();
+          fetch(`${api.collectionNetworkItemBase}${collectionId}/networks/${networkId}`, {
+            method: "DELETE",
+            headers: { "X-CSRFToken": csrfToken },
+          })
+            .then(async (response) => {
+              const payload = await response.json().catch(() => ({}));
+              if (!response.ok || payload.ok === false) {
+                throw new Error(payload.error || "Failed to remove network from collection.");
+              }
+              notify("info", "Removed network from collection.");
+              await refreshNetworks();
+              renderNetworks();
+              renderHeader();
+            })
+            .catch((error) => notify("danger", error.message));
+          return;
+        }
+        const selectCollectionBtn = event.target.closest("[data-select-collection]");
+        if (selectCollectionBtn) {
+          const id = Number(selectCollectionBtn.getAttribute("data-select-collection"));
+          if (!id) return;
+          state.selectedCollectionId = id;
+          clearNotify();
+          renderNetworks();
+          renderHeader();
+          return;
+        }
+        const expandBtn = event.target.closest("[data-expand]");
+        if (expandBtn) {
+          const id = Number(expandBtn.getAttribute("data-expand"));
+          if (state.expanded.has(id)) state.expanded.delete(id); else state.expanded.add(id);
+          renderNetworks();
+          loadRows();
+          return;
+        }
+        const selectBtn = event.target.closest("[data-select]");
+        if (selectBtn) {
+          state.selectedNetworkId = Number(selectBtn.getAttribute("data-select"));
+          state.page = 1;
+          clearNotify();
+          renderNetworks();
+          renderHeader();
+          loadRows();
+        }
+      });
+
+      el.ipTableBody.addEventListener("click", (event) => {
+        const expandBtn = event.target.closest("[data-vlsm-expand]");
+        if (expandBtn) {
+          const id = Number(expandBtn.getAttribute("data-vlsm-expand"));
+          if (id) {
+            state.expandedVlsm.add(id);
+            state.page = 1;
+            loadRows();
+          }
+          return;
+        }
+        const collapseBtn = event.target.closest("[data-vlsm-collapse]");
+        if (collapseBtn) {
+          const id = Number(collapseBtn.getAttribute("data-vlsm-collapse"));
+          if (id) {
+            state.expandedVlsm.delete(id);
+            state.page = 1;
+            loadRows();
+          }
+          return;
+        }
+        const historyBtn = event.target.closest("[data-ip-history]");
+        if (historyBtn) {
+          const ip = String(historyBtn.getAttribute("data-ip-history") || "").trim();
+          if (!ip) return;
+          clearNotify();
+          loadIpHistory(ip);
+          return;
+        }
+        if (!canManage) return;
+        const reserveBtn = event.target.closest("[data-reserve-ip]");
+        if (reserveBtn) {
+          const n = selectedNetwork();
+          const ip = reserveBtn.getAttribute("data-reserve-ip");
+          if (!n || !ip) return;
+          clearNotify();
+          postJson(`${api.networkBase}${n.id}/address`, {
+            ip_address: ip,
+            status: "in_use",
+            hostname: "",
+            comments: "",
+            is_default_gateway: false,
+            is_dhcp: false,
+          })
+            .then(async () => {
+              notify("info", `Reserved ${ip}.`);
+              await refreshNetworks();
+              await loadRows();
+            })
+            .catch((error) => notify("danger", error.message));
+          return;
+        }
+        const releaseBtn = event.target.closest("[data-release-ip]");
+        if (releaseBtn) {
+          const n = selectedNetwork();
+          const ip = releaseBtn.getAttribute("data-release-ip");
+          if (!n || !ip) return;
+          const confirmed = window.confirm(`Release ${ip}?`);
+          if (!confirmed) return;
+          clearNotify();
+          postJson(`${api.networkBase}${n.id}/addresses/bulk`, {
+            action: "release",
+            ip_addresses: [ip],
+          })
+            .then(async (result) => {
+              notify("info", `Released ${result.changed || 0} address(es).`);
+              await refreshNetworks();
+              await loadRows();
+            })
+            .catch((error) => notify("danger", error.message));
+          return;
+        }
+        const editBtn = event.target.closest("[data-edit-ip]");
+        if (!editBtn) return;
+        const ip = editBtn.getAttribute("data-edit-ip");
+        const row = state.rows.find((x) => x.ip_address === ip);
+        openIpModal(row);
+      });
+
+      el.ipTableBody.addEventListener("change", (event) => {
+        if (!canManage) return;
+        const checkbox = event.target.closest(".ip-row-check");
+        if (!checkbox) return;
+        const ip = checkbox.getAttribute("data-ip");
+        if (!ip) return;
+        if (checkbox.checked) {
+          state.selectedIps.add(ip);
+        } else {
+          state.selectedIps.delete(ip);
+        }
+        renderSelectionState();
+      });
+
+      if (canManage && el.ipSelectAll) {
+        el.ipSelectAll.addEventListener("change", () => {
+          const shouldSelect = Boolean(el.ipSelectAll.checked);
+          state.rows.forEach((row) => {
+            if (row.is_unallocated || row.read_only) return;
+            if (shouldSelect) state.selectedIps.add(row.ip_address);
+            else state.selectedIps.delete(row.ip_address);
+          });
+          renderRows();
+        });
+      }
+
+      el.networkSearchInput.addEventListener("input", async () => {
+        const query = (el.networkSearchInput.value || "").trim();
+        if (!query) {
+          state.networkFilterIds = null;
+          state.collectionFilterQuery = "";
+          renderNetworks();
+          return;
+        }
+        if (state.browserMode === "collections") {
+          state.collectionFilterQuery = query;
+          renderNetworks();
+          return;
+        }
+        const url = new URL(api.search, window.location.origin);
+        url.searchParams.set("q", query);
+        const response = await fetch(url.toString());
+        const payload = await response.json();
+        if (!response.ok || payload.ok === false) {
+          notify("danger", payload.error || "Search failed.");
+          return;
+        }
+        const ids = new Set((payload.network_ids || []).map((x) => Number(x)));
+        state.networkFilterIds = ids;
+        renderNetworks();
+        if (ids.size && (!state.selectedNetworkId || !ids.has(Number(state.selectedNetworkId)))) {
+          state.selectedNetworkId = [...ids][0];
+          state.page = 1;
+          if (payload.ip_matches && payload.ip_matches.length) {
+            state.ipQuery = query;
+            el.ipSearchInput.value = query;
+          }
+          renderHeader();
+          loadRows();
+        }
+      });
+
+      el.ipSearchInput.addEventListener("input", () => {
+        state.ipQuery = (el.ipSearchInput.value || "").trim();
+        state.page = 1;
+        loadRows();
+      });
+      el.ipFilterSelect.addEventListener("change", () => {
+        state.ipFilter = el.ipFilterSelect.value || "all";
+        state.page = 1;
+        loadRows();
+      });
+      el.ipPageSize.addEventListener("change", () => {
+        const size = Number(el.ipPageSize.value || "25");
+        state.pageSize = [25, 50, 100, 255].includes(size) ? size : 25;
+        state.page = 1;
+        loadRows();
+      });
+
+      el.refreshIpamBtn.addEventListener("click", async () => {
+        clearNotify();
+        await refreshNetworks();
+        await loadRows();
+      });
+
+      if (el.networkModeBtn) {
+        el.networkModeBtn.addEventListener("click", () => {
+          if (state.browserMode === "networks") return;
+          state.browserMode = "networks";
+          const query = (el.networkSearchInput?.value || "").trim();
+          state.collectionFilterQuery = "";
+          if (!query) {
+            state.networkFilterIds = null;
+            renderNetworks();
+            renderHeader();
+            return;
+          }
+          el.networkSearchInput.dispatchEvent(new Event("input"));
+          renderHeader();
+        });
+      }
+
+      if (el.collectionModeBtn) {
+        el.collectionModeBtn.addEventListener("click", () => {
+          if (state.browserMode === "collections") return;
+          state.browserMode = "collections";
+          state.networkFilterIds = null;
+          const query = (el.networkSearchInput?.value || "").trim();
+          state.collectionFilterQuery = query;
+          renderNetworks();
+          renderHeader();
+        });
+      }
+
+      if (canManage && el.addCollectionBtn) {
+        el.addCollectionBtn.addEventListener("click", () => {
+          clearNotify();
+          modal("createCollectionModal")?.show();
+        });
+      }
+
+      if (canManage && el.editCollectionBtn) {
+        el.editCollectionBtn.addEventListener("click", () => {
+          const collection = selectedCollection();
+          if (!collection) {
+            notify("warning", "Select a collection first.");
+            return;
+          }
+          clearNotify();
+          openCollectionModal(collection);
+        });
+      }
+
+      if (canManage && el.addToCollectionBtn) {
+        el.addToCollectionBtn.addEventListener("click", () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          if (!state.collections.length) {
+            notify("warning", "Create a collection first.");
+            return;
+          }
+          if (el.addToCollectionNetworkLabel) {
+            el.addToCollectionNetworkLabel.textContent = `Network: ${n.cidr}`;
+          }
+          renderCollectionSelect();
+          clearNotify();
+          modal("addToCollectionModal")?.show();
+        });
+      }
+
+      if (canManage && el.quickReserveBtn) {
+        el.quickReserveBtn.addEventListener("click", () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          clearNotify();
+          modal("quickReserveModal")?.show();
+        });
+      }
+
+      if (canManage && el.dhcpRangeBtn) {
+        el.dhcpRangeBtn.addEventListener("click", () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          clearNotify();
+          modal("dhcpRangeModal")?.show();
+        });
+      }
+
+      if (canManage && el.bulkReleaseBtn) {
+        el.bulkReleaseBtn.addEventListener("click", async () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          const selected = Array.from(state.selectedIps);
+          if (!selected.length) return;
+          const confirmed = window.confirm(`Release ${selected.length} selected address(es)?`);
+          if (!confirmed) return;
+          clearNotify();
+          try {
+            const result = await postJson(`${api.networkBase}${n.id}/addresses/bulk`, {
+              action: "release",
+              ip_addresses: selected,
+            });
+            state.selectedIps.clear();
+            notify("info", `Released ${result.changed || 0} address(es) (${result.matched || 0} matched).`);
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.bulkClearBtn) {
+        el.bulkClearBtn.addEventListener("click", async () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          const selected = Array.from(state.selectedIps);
+          if (!selected.length) return;
+          const confirmed = window.confirm(`Clear ${selected.length} selected address(es)? This removes their stored rows.`);
+          if (!confirmed) return;
+          clearNotify();
+          try {
+            const result = await postJson(`${api.networkBase}${n.id}/addresses/bulk`, {
+              action: "clear",
+              ip_addresses: selected,
+            });
+            state.selectedIps.clear();
+            notify("info", `Cleared ${result.changed || 0} address row(s) (${result.matched || 0} matched).`);
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.deleteNetworkBtn) {
+        el.deleteNetworkBtn.addEventListener("click", async () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          const confirmed = window.confirm(`Delete network ${n.cidr}? Child subnets must be deleted first.`);
+          if (!confirmed) return;
+          try {
+            const response = await fetch(`${api.networkBase}${n.id}`, {
+              method: "DELETE",
+              headers: { "X-CSRFToken": csrfToken },
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || payload.ok === false) {
+              throw new Error(payload.error || "Delete failed.");
+            }
+            notify("info", `Deleted network ${n.cidr}.`);
+            state.selectedNetworkId = null;
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      el.toggleIpamListBtn.addEventListener("click", () => {
+        state.listCollapsed = !state.listCollapsed;
+        el.ipamLayout.classList.toggle("is-list-collapsed", state.listCollapsed);
+        el.toggleIpamIcon.className = state.listCollapsed ? "bi bi-layout-sidebar" : "bi bi-layout-sidebar-inset";
+        el.toggleIpamLabel.textContent = state.listCollapsed ? "Expand list" : "Compact list";
+      });
+      el.expandIpamListBtn.addEventListener("click", () => {
+        state.listCollapsed = false;
+        el.ipamLayout.classList.remove("is-list-collapsed");
+        el.toggleIpamIcon.className = "bi bi-layout-sidebar-inset";
+        el.toggleIpamLabel.textContent = "Compact list";
+      });
+
+      if (canManage && el.scanNetworkBtn) {
+        el.scanNetworkBtn.addEventListener("click", async () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          clearNotify();
+          el.scanNetworkBtn.disabled = true;
+          try {
+            const result = await postJson(`${api.networkBase}${n.id}/scan`, {});
+            notify("info", `Scan complete: ${result.hosts_scanned || 0} hosts scanned, ${result.warnings || 0} warnings.`);
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          } finally {
+            el.scanNetworkBtn.disabled = false;
+          }
+        });
+      }
+
+      if (canManage && el.quickReserveForm) {
+        el.quickReserveForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const n = selectedNetwork();
+          if (!n) return;
+          clearNotify();
+          try {
+            const result = await postJson(`${api.networkBase}${n.id}/quick_reserve`, {
+              count: Number(el.quickCount.value || 0),
+              start_address: (el.quickStart.value || "").trim(),
+              auto_enroll_ping: Boolean(el.quickAutoEnrollPing?.checked),
+            });
+            const reservedCount = Number(result.reserved_count || 0);
+            const autoAdded = Number(result.auto_enrolled_count || 0);
+            const autoExisting = Number(result.auto_enroll_existing || 0);
+            const messageParts = [`Reserved ${reservedCount} address${reservedCount === 1 ? "" : "es"}.`];
+            if (Boolean(el.quickAutoEnrollPing?.checked)) {
+              messageParts.push(`Auto-enroll: ${autoAdded} added, ${autoExisting} already enrolled.`);
+            }
+            notify("info", messageParts.join(" "));
+            if (el.quickStart) el.quickStart.value = "";
+            if (el.quickAutoEnrollPing) el.quickAutoEnrollPing.checked = false;
+            modal("quickReserveModal")?.hide();
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.dhcpForm) {
+        el.dhcpForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const n = selectedNetwork();
+          if (!n) return;
+          clearNotify();
+          try {
+            const result = await postJson(`${api.networkBase}${n.id}/dhcp_range`, {
+              start_address: (el.dhcpStart.value || "").trim(),
+              end_address: (el.dhcpEnd.value || "").trim(),
+              comments: (el.dhcpComment.value || "").trim(),
+            });
+            notify("info", `Updated ${result.updated_count || 0} DHCP entries.`);
+            if (el.dhcpStart) el.dhcpStart.value = "";
+            if (el.dhcpEnd) el.dhcpEnd.value = "";
+            if (el.dhcpComment) el.dhcpComment.value = "";
+            modal("dhcpRangeModal")?.hide();
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.createCollectionForm) {
+        el.createCollectionForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          clearNotify();
+          const payload = {
+            name: (el.collectionName?.value || "").trim(),
+            description: (el.collectionDescription?.value || "").trim(),
+          };
+          if (!payload.description) delete payload.description;
+          try {
+            const result = await postJson(api.createCollection, payload);
+            notify("info", `Created collection ${result.collection?.name || ""}.`);
+            el.createCollectionForm.reset();
+            modal("createCollectionModal")?.hide();
+            if (result.collection?.id) {
+              state.browserMode = "collections";
+              state.selectedCollectionId = Number(result.collection.id);
+              state.expandedCollections.add(Number(result.collection.id));
+            }
+            await refreshNetworks();
+            renderNetworks();
+            renderHeader();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.editCollectionForm) {
+        el.editCollectionForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const collection = selectedCollection();
+          if (!collection) {
+            notify("warning", "Select a collection first.");
+            return;
+          }
+          clearNotify();
+          const payload = {
+            name: (el.editCollectionName?.value || "").trim(),
+            description: (el.editCollectionDescription?.value || "").trim(),
+          };
+          if (!payload.description) delete payload.description;
+          try {
+            const response = await fetch(`${api.updateCollectionBase}${collection.id}`, {
+              method: "PATCH",
+              headers: headers(),
+              body: JSON.stringify(payload),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || result.ok === false) {
+              throw new Error(result.error || "Failed to update collection.");
+            }
+            notify("info", `Updated collection ${result.collection?.name || collection.name}.`);
+            modal("editCollectionModal")?.hide();
+            await refreshNetworks();
+            renderNetworks();
+            renderHeader();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.addToCollectionForm) {
+        el.addToCollectionForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const n = selectedNetwork();
+          if (!n) return;
+          const collectionId = Number(el.addToCollectionSelect?.value || 0);
+          if (!collectionId) {
+            notify("warning", "Select a collection.");
+            return;
+          }
+          clearNotify();
+          try {
+            const result = await postJson(`${api.collectionNetworkBase}${collectionId}/networks`, {
+              network_id: n.id,
+            });
+            const addedCount = Number(result.added_count || 0);
+            if (addedCount > 1) {
+              notify("info", `Added ${addedCount} networks (${n.cidr} and VLSMs) to collection.`);
+            } else if (addedCount === 1) {
+              notify("info", `Added ${n.cidr} to collection.`);
+            } else {
+              notify("info", `${n.cidr} was already present in that collection.`);
+            }
+            modal("addToCollectionModal")?.hide();
+            state.selectedCollectionId = collectionId;
+            state.expandedCollections.add(collectionId);
+            await refreshNetworks();
+            renderNetworks();
+            renderHeader();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.newParentNetwork) {
+        el.newParentNetwork.addEventListener("change", () => {
+          const id = Number(el.newParentNetwork.value || 0);
+          if (!id) {
+            el.newParentPreview.textContent = "Choose a parent subnet to force VLSM linking.";
+            return;
+          }
+          const n = state.networks.find((x) => Number(x.id) === id);
+          el.newParentPreview.textContent = n ? `Preview: new subnet will be nested under ${n.cidr}.` : "Preview unavailable.";
+        });
+      }
+
+      if (canManage && el.createNetworkForm) {
+        el.createNetworkForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          clearNotify();
+          const payload = {
+            network_address: (el.newNetworkAddress.value || "").trim(),
+            subnet_mask: (el.newSubnetMask.value || "").trim(),
+            vlan: (el.newVlan.value || "").trim(),
+            vrf: (el.newVrf.value || "").trim(),
+            site_id: (el.newSiteId?.value || "").trim(),
+            description: (el.newDescription.value || "").trim(),
+            parent_network_id: (el.newParentNetwork.value || "").trim(),
+          };
+          if (!payload.vlan) delete payload.vlan;
+          if (!payload.vrf) delete payload.vrf;
+          if (!payload.site_id) delete payload.site_id;
+          if (!payload.description) delete payload.description;
+          if (!payload.parent_network_id) delete payload.parent_network_id;
+          try {
+            const result = await postJson(api.createNetwork, payload);
+            notify("info", `Created network ${result.network?.cidr || ""}.`);
+            el.createNetworkForm.reset();
+            modal("createNetworkModal")?.hide();
+            await refreshNetworks();
+            if (result.network?.id) state.selectedNetworkId = Number(result.network.id);
+            const addedToCollections = await promptAddVlsmToParentCollections(result.network);
+            if (addedToCollections > 0) {
+              await refreshNetworks();
+            }
+            await loadRows();
+            renderNetworks();
+            renderHeader();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.editNetworkBtn) {
+        el.editNetworkBtn.addEventListener("click", () => {
+          clearNotify();
+          openNetworkModal();
+        });
+      }
+
+      if (canManage && el.editNetworkForm) {
+        el.editNetworkForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const n = selectedNetwork();
+          if (!n) return;
+          clearNotify();
+          const payload = {
+            vlan: (el.editNetworkVlan.value || "").trim(),
+            vrf: (el.editNetworkVrf.value || "").trim(),
+            site_id: (el.editNetworkSiteId?.value || "").trim(),
+            description: (el.editNetworkDescription.value || "").trim(),
+          };
+          if (!payload.vlan) payload.vlan = null;
+          if (!payload.site_id) payload.site_id = null;
+          try {
+            const response = await fetch(`${api.networkBase}${n.id}`, {
+              method: "PATCH",
+              headers: headers(),
+              body: JSON.stringify(payload),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || result.ok === false) {
+              throw new Error(result.error || "Failed to update network.");
+            }
+            modal("editNetworkModal")?.hide();
+            notify("info", `Updated network ${n.cidr}.`);
+            await refreshNetworks();
+            await loadRows();
+            renderNetworks();
+            renderHeader();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.addIpBtn) {
+        el.addIpBtn.addEventListener("click", () => openIpModal(null));
+      }
+
+      if (canManage && el.editIpForm) {
+        el.editIpForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const n = selectedNetwork();
+          if (!n) return;
+          clearNotify();
+          const payload = {
+            ip_address: (el.editIpAddress.value || "").trim(),
+            status: (el.editIpStatus.value || "in_use").trim(),
+            hostname: (el.editIpHostname.value || "").trim(),
+            comments: (el.editIpComments.value || "").trim(),
+            is_default_gateway: el.editIpGateway.checked,
+            is_dhcp: el.editIpDhcp.checked,
+            auto_enroll_ping: el.editIpAutoEnrollPing.checked,
+          };
+          try {
+            const result = await postJson(`${api.networkBase}${n.id}/address`, payload);
+            const original = (el.editOriginalIp.value || "").trim();
+            if (original && original !== payload.ip_address) {
+              await postJson(`${api.networkBase}${n.id}/address/delete`, { ip_address: original });
+            }
+            modal("editIpModal")?.hide();
+            const autoAdded = Number(result.auto_enrolled_count || 0);
+            const autoExisting = Number(result.auto_enroll_existing || 0);
+            const messageParts = [`Saved ${payload.ip_address}.`];
+            if (payload.auto_enroll_ping) {
+              messageParts.push(`Auto-enroll: ${autoAdded} added, ${autoExisting} already enrolled.`);
+            }
+            notify("info", messageParts.join(" "));
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      if (canManage && el.editIpDhcp) {
+        el.editIpDhcp.addEventListener("change", () => {
+          syncAutoEnrollFieldState();
+        });
+      }
+
+      if (canManage && el.deleteIpBtn) {
+        el.deleteIpBtn.addEventListener("click", async () => {
+          const n = selectedNetwork();
+          if (!n) return;
+          const ip = (el.editOriginalIp.value || el.editIpAddress.value || "").trim();
+          if (!ip) return;
+          clearNotify();
+          try {
+            await postJson(`${api.networkBase}${n.id}/address/delete`, { ip_address: ip });
+            modal("editIpModal")?.hide();
+            notify("info", `Deleted ${ip}.`);
+            await refreshNetworks();
+            await loadRows();
+          } catch (error) {
+            notify("danger", error.message);
+          }
+        });
+      }
+
+      renderParentSelect();
+      renderCollectionSelect();
+      renderNetworks();
+      renderHeader();
+      clearNotify();
+      loadRows();
+    })();
+  </script>
+{% endblock %}

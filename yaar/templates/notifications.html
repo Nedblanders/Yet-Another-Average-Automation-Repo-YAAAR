@@ -1,0 +1,91 @@
+{% extends 'base.html' %}
+{% block title %}Notifications{% endblock %}
+
+{% block main %}
+  <div class="container">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">Notifications</h1>
+        <p class="text-muted mb-0">Updates on scripts, configurations, and comment threads.</p>
+      </div>
+      <form method="post" action="{{ url_for('main.mark_notifications_read') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn btn-outline-secondary btn-sm">Mark all read</button>
+      </form>
+    </div>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }} py-2" role="alert">
+            {{ message }}
+          </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    {% if notifications %}
+      <div class="card shadow-sm">
+        <div class="list-group list-group-flush">
+          {% for note in notifications %}
+            {% set payload = note.payload or {} %}
+            {% set doc_type = payload.doc_type or 'script' %}
+            {% set doc_label = 'Configuration' if doc_type == 'config' else 'Script' %}
+            <div class="list-group-item notification-item {% if not note.read_at %}notification-unread{% endif %}">
+              <div class="notification-icon">
+                {% if note.event_type == 'script_comment' %}
+                  <i class="bi bi-chat-dots text-primary"></i>
+                {% elif note.event_type == 'script_updated' %}
+                  <i class="bi bi-pencil-square text-warning"></i>
+                {% else %}
+                  <i class="bi bi-bell text-secondary"></i>
+                {% endif %}
+              </div>
+              <div class="flex-grow-1">
+                <div class="d-flex flex-column flex-sm-row justify-content-between align-items-start gap-2">
+                  <div>
+                    {% if note.event_type == 'script_comment' %}
+                      <div class="fw-semibold">{{ doc_label }} comment</div>
+                      <div class="small text-muted">
+                        {{ payload.script_name or doc_label }}{% if payload.line %} line {{ payload.line }}{% endif %}: {{ payload.message or '' }}
+                      </div>
+                    {% elif note.event_type == 'script_updated' %}
+                      <div class="fw-semibold">{{ doc_label }} updated</div>
+                      <div class="small text-muted">
+                        {{ payload.script_name or doc_label }}
+                        {% if payload.changes %}
+                          <span class="ms-1">Changes: {{ payload.changes.keys()|list|join(', ') }}</span>
+                        {% endif %}
+                      </div>
+                    {% else %}
+                      <div class="fw-semibold">Notification</div>
+                      <div class="small text-muted">{{ payload.script_name or 'Script update' }}</div>
+                    {% endif %}
+                  </div>
+                  <div class="d-flex align-items-center gap-2">
+                    <div class="small text-muted">{{ note.created_at.strftime('%Y-%m-%d %H:%M') }}</div>
+                    {% if not note.read_at %}
+                      <form method="post" action="{{ url_for('main.mark_notification_read', notification_id=note.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-outline-secondary btn-sm py-0 px-2">Acknowledge</button>
+                      </form>
+                    {% endif %}
+                  </div>
+                </div>
+                {% if note.script_id %}
+                  {% if doc_type == 'config' %}
+                    <a href="{{ url_for('main.configuration_manager') }}?config={{ note.script_id }}" class="small text-decoration-none">View configuration</a>
+                  {% else %}
+                    <a href="{{ url_for('main.script_manager') }}?script={{ note.script_id }}" class="small text-decoration-none">View script</a>
+                  {% endif %}
+                {% endif %}
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    {% else %}
+      <p class="text-muted">No notifications yet.</p>
+    {% endif %}
+  </div>
+{% endblock %}
