@@ -1,4 +1,7 @@
+import json
 import importlib.util
+import os
+import shutil
 import sys
 import types
 import unittest
@@ -60,6 +63,7 @@ import yaar.models  # noqa: F401
 from yaar import snmp_scraper
 from yaar.extensions import db
 from yaar.models import (
+    AuditEvent,
     Device,
     DeviceInterface,
     DeviceInterfaceSample,
@@ -172,6 +176,7 @@ class MaintenanceRetentionLoggingTests(unittest.TestCase):
             DevicePingSample.query.delete()
             DeviceSnmpSample.query.delete()
             DeviceSnmpWalk.query.delete()
+            AuditEvent.query.delete()
             Device.query.delete()
             db.session.commit()
         snmp_scraper._last_cleanup_window_start = None
@@ -286,6 +291,73 @@ class MaintenanceRetentionLoggingTests(unittest.TestCase):
         self.assertEqual(cleanup_metrics["deleted_walk_samples"], 1)
         self.assertEqual(cleanup_metrics["deleted_size_cap_records"], 0)
         self.assertEqual(cleanup_metrics["deleted_record_cap_records"], 0)
+
+    def test_run_scrape_cycle_failed_maintenance_is_retriable_same_window(self) -> None:
+        with self.app.app_context():
+            with patch.object(
+                snmp_scraper,
+                "_maintenance_run_decision",
+                return_value=(True, "run", datetime(2026, 1, 10, 12, 0)),
+            ), patch.object(
+                snmp_scraper,
+                "_commit_with_retry",
+                return_value=False,
+            ), patch.object(
+                snmp_scraper,
+                "_log_security_policy_signals",
+                return_value={
+                    "rotation_days": 90,
+                    "stale_secret_count": 0,
+                    "audit_archive": {"ok": True},
+                },
+            ):
+                snmp_scraper.run_scrape_cycle(self.app)
+                self.assertIsNone(snmp_scraper._last_cleanup_window_start)
+
+    def test_archive_due_audit_events_persists_file_and_deletes_due_rows(self) -> None:
+        archive_dir = os.path.join("instance", "test_audit_archive")
+        shutil.rmtree(archive_dir, ignore_errors=True)
+        try:
+            self.app.config["AUDIT_EVENT_RETENTION_DAYS"] = 30
+            self.app.config["AUDIT_EVENT_ARCHIVE_PATH"] = archive_dir
+            with self.app.app_context():
+                stale_event = AuditEvent(
+                    actor_id=None,
+                    event_type="stale",
+                    entity_type="test",
+                    details={"status": "old"},
+                    created_at=datetime.utcnow() - timedelta(days=90),
+                )
+                fresh_event = AuditEvent(
+                    actor_id=None,
+                    event_type="fresh",
+                    entity_type="test",
+                    details={"status": "new"},
+                    created_at=datetime.utcnow() - timedelta(days=1),
+                )
+                db.session.add(stale_event)
+                db.session.add(fresh_event)
+                db.session.commit()
+
+                result = snmp_scraper._archive_due_audit_events(self.app)
+                self.assertTrue(bool(result.get("ok")))
+                self.assertEqual(int(result.get("due_for_archive") or 0), 1)
+                self.assertEqual(int(result.get("archived_events") or 0), 1)
+                self.assertEqual(int(result.get("deleted_events") or 0), 1)
+                self.assertEqual(AuditEvent.query.count(), 1)
+                remaining = AuditEvent.query.first()
+                self.assertEqual(remaining.event_type, "fresh")
+
+                archive_file = result.get("archive_file")
+                self.assertIsNotNone(archive_file)
+                with open(str(archive_file), "r", encoding="utf-8") as handle:
+                    lines = [line.strip() for line in handle.readlines() if line.strip()]
+                self.assertEqual(len(lines), 1)
+                payload = json.loads(lines[0])
+                self.assertEqual(payload.get("event_type"), "stale")
+                self.assertEqual(payload.get("details"), {"status": "old"})
+        finally:
+            shutil.rmtree(archive_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

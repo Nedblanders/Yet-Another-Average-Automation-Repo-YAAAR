@@ -337,26 +337,23 @@ Key SNMP/poller/IPAM settings (Config.ini):
 - Q: What data is subject to size-cap retention?
 - A: Time-series data and SNMP walks only; size cap default 5 GB.
 
-- Q: What is the current runtime state for Redis/Web/Poller services?
-- A: Operator confirmed services were not running at review start and stated
-  they would start them now, including Redis. Runtime validation remains
-  pending until post-start checks pass.
-
 ## 15) Implementation Roadmap (Code-Reviewed)
 Phases are ordered and should be executed sequentially. All work must conform to
 the operating constraints in Section 1.1.
 
 ### Phase 0 - Spec & Feature Gates
-Status: Partial (code reviewed).
+Status: Complete (code reviewed).
 Code review summary:
 - `Config.ini` and `yaar/app_config.py` expose `SCRIPT_EXECUTION_ENABLED`.
 - `yaar/__init__.py` injects `script_execution_enabled` into template context.
 - `yaar/routes/main.py` passes the flag to Script Launcher.
 - UI messaging for disabled execution exists.
-Outstanding gaps:
-- No centralized server-side guard decorator exists for future execution
-  endpoints.
-- Explicit deny-and-audit flow for blocked execution attempts is not implemented.
+- Centralized execution gate helper/decorator implemented in
+  `yaar/access_control.py` (`require_execution_enabled`,
+  `execution_enabled_required`) and applied to execution endpoints.
+- Denied execution attempts are audited (`execution_blocked`,
+  `execution_attempt_denied`) and covered by tests
+  (`tests/test_access_control.py`, `tests/test_execution_audit.py`).
 
 ### Phase 1 - Poller Separation & Queue (SQLite-safe)
 Status: Completed
@@ -381,9 +378,13 @@ Code review summary:
   `yaar/snmp_scraper.py` (`_should_run_maintenance`, `_in_maintenance_window`,
   retention deletes, size cap enforcement).
 - Behavior to defer missed windows is implemented via window checks before cleanup.
-Outstanding gaps:
-- No structured retention metrics/log summary (counts per table) is emitted.
-- Boundary tests for timezone + overnight windows are missing.
+- Structured retention metrics/log summary is emitted per cleanup run (deleted
+  rows by table/category).
+- Boundary tests for timezone + overnight windows are implemented in
+  `tests/test_maintenance_retention.py`.
+- Explicit `outside_window` skip logs are emitted.
+- Maintenance completion tracking now marks a window complete only after
+  maintenance tasks succeed, allowing same-window retry after failed cleanup.
 
 ### Phase 3 - Security Baseline (MVP-critical)
 Status: Partial (code reviewed).
@@ -392,24 +393,34 @@ Code review summary:
 - Device now references secret IDs (`snmp_secret_id`,
   `snmp_v3_auth_secret_id`, `snmp_v3_priv_secret_id`) in `yaar/models/device.py`.
 - Audit events recorded for login/logout and script CRUD paths.
+- SSH host-key enrollment/approval/reject lifecycle implemented in
+  `yaar/routes/settings.py` + `yaar/ssh_host_keys.py`.
+- Execution-attempt audit events implemented for blocked/unimplemented execution
+  paths.
+- Secret rotation workflow implemented in Settings, with stale-secret policy
+  signals emitted during maintenance.
+- Audit-event archival execution is implemented during maintenance
+  (`yaar/snmp_scraper.py`) with JSONL export and retained-row deletion.
 Outstanding gaps:
-- Host-key enrollment/approval lifecycle is not implemented in the UI/workflow.
-- Execution-attempt audit events are not implemented.
-- Secret rotation policy/workflow is not implemented.
+- Automated scheduled secret rotation actions are removed from MVP scope and
+  deferred to post-MVP hardening. Manual rotation and stale-secret policy
+  checks remain in MVP scope.
 
 ### Phase 4 - SNMPv3 + Onboarding Mode Selection
-Status: Completed in code
+Status: Complete
 Code review summary:
 - Onboarding accepts `snmp_mode` (`snmpv2` / `snmpv3`) in `yaar/routes/devices.py`.
 - SNMPv3 credentials are captured and stored through secure secret-backed fields.
 - Poll path supports v2/v3 through `yaar/health_checks.py` and
   `yaar/snmp_client.py`.
 - Existing SNMPv2 path remains supported.
-Outstanding gaps:
-- UX guidance for invalid/partial v3 credential combinations can be improved.
+- Onboarding workflow tests exist for v2/v3 preview+enroll plus invalid v3 auth/privacy
+  combinations (`tests/test_snmp_onboarding_workflow.py`).
+- Operator UX copy for required v3 fields is present in onboarding UI
+  (`yaar/templates/device_modal.html`).
 
 ### Phase 5 - Data Model Cleanup
-Status: Completed in code (runtime validation pending).
+Status: Complete
 Code review summary:
 - `DevicePingSample` model/table exists (`yaar/models/ping_sample.py`) and is wired
   into `Device` relationships and model exports.
@@ -421,11 +432,8 @@ Code review summary:
   UI diagnostics details (`yaar/templates/device_snmp_data.html`).
 - Latency/dashboard/device-manager summaries and SNMP retention/size-cap/record
   cleanup now include `DevicePingSample`.
-Outstanding gaps:
-- Runtime validation evidence for ping persistence, diagnostics rendering, and
-  retention behavior is still pending in this spec.
-- Regression tests for legacy ping metadata fallback and diagnostics visibility
-  are not yet documented as complete.
+- Regression tests cover `DevicePingSample` paths, legacy ping metadata fallback,
+  and SNMP diagnostics visibility (`tests/test_phase5_regressions.py`).
 
 ### Phase 6 - Sandboxed Automation (MVP-critical)
 Status: Not started (code reviewed).
@@ -521,7 +529,7 @@ Clarification against Section 3.5:
    to "validated".
 
 ### 16.4 Phase-by-Phase Runtime Readiness
-- Phase 0: Partial; runtime-safe default posture maintained (`SCRIPT_EXECUTION_ENABLED=false`).
+- Phase 0: Code complete; runtime-safe default posture maintained (`SCRIPT_EXECUTION_ENABLED=false`).
 - Phase 1: Code complete; runtime pending startup validation.
 - Phase 2: Code complete; runtime pending startup validation.
 - Phase 3: Partial; security baseline present, hardening workflow pending.
@@ -585,36 +593,33 @@ This backlog supersedes ad-hoc notes and is intended for human and AI execution.
     - Endpoint or startup health check exposes broker connectivity state.
 
 ### 18.2 Phase 0 TODOs
-- TODO-P0-001: Add server-side execution gate helper and apply consistently.
-  - Accept criteria:
-    - Any execution endpoint checks `SCRIPT_EXECUTION_ENABLED`.
-    - Denials produce audit events.
-- TODO-P0-002: Add tests for execution gate paths.
+- TODO-P0-001 through TODO-P0-002: Completed in code as of February 28, 2026.
 
 ### 18.3 Phase 1 TODOs
 - TODO-P1-001 through TODO-P1-003: Completed in code on February 25, 2026.
 
 ### 18.4 Phase 2 TODOs
-- TODO-P2-001: Add unit tests for maintenance window boundaries and timezone handling.
-- TODO-P2-002: Emit retention execution metrics (deleted rows per table).
-- TODO-P2-003: Emit explicit "outside window" skip logs.
+- TODO-P2-001 through TODO-P2-003: Completed in code as of February 28, 2026.
+- TODO-P2-004: Ensure maintenance window completion is marked only after successful
+  maintenance execution so failed runs can retry inside the same window.
+  - Status: Completed in code as of February 28, 2026.
 
 ### 18.5 Phase 3 TODOs
-- TODO-P3-001: Implement SSH host-key enrollment + approval lifecycle.
-- TODO-P3-002: Add execution-attempt audit events (allow/deny + reason).
-- TODO-P3-003: Define immutable audit retention and archival policy.
+- TODO-P3-001 through TODO-P3-003: Completed in code as of February 28, 2026.
 - TODO-P3-004: Implement secret rotation workflow (manual + scheduled policy).
+  - Status: Removed from MVP scope as of February 28, 2026. Manual rotation and
+    scheduled stale-secret policy checks are implemented; automated scheduled
+    rotation actions are deferred to post-MVP hardening.
 
 ### 18.6 Phase 4 TODOs
-- TODO-P4-001: Add end-to-end tests for onboarding mode (v2/v3, preview, enroll).
-- TODO-P4-002: Add negative tests for invalid v3 auth/privacy combinations.
-- TODO-P4-003: Improve operator UX copy for required v3 inputs.
+- TODO-P4-001 through TODO-P4-003: Completed in code as of February 28, 2026.
 
 ### 18.7 Phase 5 TODOs
 - TODO-P5-001 through TODO-P5-004: Completed in code on February 25, 2026.
 - TODO-P5-005: Add regression tests for `DevicePingSample` persistence/read paths,
   legacy ping metadata fallback reads, and SNMP diagnostics visibility in the
   SNMP Data UI.
+  - Status: Completed in code as of February 28, 2026.
 
 ### 18.8 Phase 6 TODOs
 - TODO-P6-001: Build containerized script execution sandbox.

@@ -1,9 +1,11 @@
+import json
 import logging
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from flask import current_app
 from sqlalchemy import func, text
@@ -878,17 +880,20 @@ def _should_run_maintenance(app) -> bool:
 def _maintenance_run_decision(
     app,
 ) -> tuple[bool, str, datetime | None]:
-    global _last_cleanup_window_start
     in_window, window_start = _in_maintenance_window(app)
     if not in_window or not window_start:
         return False, "outside_window", window_start
-    if _last_cleanup_window_start is None:
-        _last_cleanup_window_start = window_start
-        return True, "run", window_start
-    if window_start > _last_cleanup_window_start:
-        _last_cleanup_window_start = window_start
+    if _last_cleanup_window_start is None or window_start > _last_cleanup_window_start:
         return True, "run", window_start
     return False, "already_ran_window", window_start
+
+
+def _mark_maintenance_window_completed(window_start: datetime | None) -> None:
+    global _last_cleanup_window_start
+    if not window_start:
+        return
+    if _last_cleanup_window_start is None or window_start > _last_cleanup_window_start:
+        _last_cleanup_window_start = window_start
 
 
 def _get_sqlite_used_bytes() -> int | None:
@@ -959,7 +964,91 @@ def _enforce_snmp_size_limit(app, max_gb: int) -> int:
     return deleted_total
 
 
-def _log_security_policy_signals(app) -> None:
+def _resolve_archive_path(app, archive_path: str) -> Path:
+    archive_dir = Path((archive_path or "").strip() or "instance/audit_archive")
+    if not archive_dir.is_absolute():
+        archive_dir = Path(app.root_path).parent / archive_dir
+    return archive_dir
+
+
+def _serialize_audit_event(event: AuditEvent) -> dict[str, object]:
+    return {
+        "id": int(event.id),
+        "actor_id": int(event.actor_id) if event.actor_id is not None else None,
+        "event_type": str(event.event_type),
+        "entity_type": str(event.entity_type) if event.entity_type else None,
+        "entity_id": int(event.entity_id) if event.entity_id is not None else None,
+        "details": event.details or None,
+        "ip_address": str(event.ip_address) if event.ip_address else None,
+        "created_at": event.created_at.isoformat() if event.created_at else None,
+    }
+
+
+def _archive_due_audit_events(
+    app,
+    *,
+    now: datetime | None = None,
+    batch_size: int = 500,
+) -> dict[str, object]:
+    archive_now = now or datetime.utcnow()
+    retention_days = max(
+        1,
+        int(app.config.get("AUDIT_EVENT_RETENTION_DAYS", 3650) or 3650),
+    )
+    archive_path = str(
+        app.config.get("AUDIT_EVENT_ARCHIVE_PATH", "instance/audit_archive")
+    ).strip() or "instance/audit_archive"
+    cutoff = archive_now - timedelta(days=retention_days)
+    due_query = AuditEvent.query.filter(AuditEvent.created_at < cutoff)
+    due_for_archive = int(due_query.count())
+
+    result: dict[str, object] = {
+        "ok": True,
+        "retention_days": retention_days,
+        "archive_path": archive_path,
+        "due_for_archive": due_for_archive,
+        "archived_events": 0,
+        "deleted_events": 0,
+        "archive_file": None,
+    }
+    if due_for_archive <= 0:
+        return result
+
+    archive_dir = _resolve_archive_path(app, archive_path)
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_file = archive_dir / f"audit-events-{archive_now.strftime('%Y%m%d')}.jsonl"
+    result["archive_file"] = str(archive_file)
+
+    while True:
+        rows = (
+            AuditEvent.query.filter(AuditEvent.created_at < cutoff)
+            .order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc())
+            .limit(max(1, int(batch_size)))
+            .all()
+        )
+        if not rows:
+            break
+        with archive_file.open("a", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(_serialize_audit_event(row), sort_keys=True))
+                handle.write("\n")
+            handle.flush()
+
+        row_ids = [int(row.id) for row in rows if row.id is not None]
+        if row_ids:
+            AuditEvent.query.filter(AuditEvent.id.in_(row_ids)).delete(
+                synchronize_session=False
+            )
+        if not _commit_with_retry(app, "audit archive retention"):
+            result["ok"] = False
+            break
+        result["archived_events"] = int(result["archived_events"]) + len(rows)
+        result["deleted_events"] = int(result["deleted_events"]) + len(rows)
+
+    return result
+
+
+def _log_security_policy_signals(app) -> dict[str, object]:
     now = datetime.utcnow()
 
     rotation_days = max(
@@ -983,23 +1072,21 @@ def _log_security_policy_signals(app) -> None:
             rotation_days,
         )
 
-    audit_retention_days = max(
-        1,
-        int(app.config.get("AUDIT_EVENT_RETENTION_DAYS", 3650) or 3650),
-    )
-    audit_archive_path = str(
-        app.config.get("AUDIT_EVENT_ARCHIVE_PATH", "instance/audit_archive")
-    ).strip() or "instance/audit_archive"
-    audit_cutoff = now - timedelta(days=audit_retention_days)
-    due_for_archive = AuditEvent.query.filter(
-        AuditEvent.created_at < audit_cutoff
-    ).count()
+    archive_result = _archive_due_audit_events(app, now=now)
     logger.info(
-        "Audit policy check: retention_days=%s archive_path=%s due_for_archive=%s",
-        audit_retention_days,
-        audit_archive_path,
-        due_for_archive,
+        "Audit policy check: retention_days=%s archive_path=%s due_for_archive=%s archived_events=%s deleted_events=%s ok=%s",
+        archive_result.get("retention_days"),
+        archive_result.get("archive_path"),
+        archive_result.get("due_for_archive"),
+        archive_result.get("archived_events"),
+        archive_result.get("deleted_events"),
+        archive_result.get("ok"),
     )
+    return {
+        "rotation_days": rotation_days,
+        "stale_secret_count": int(stale_secret_count),
+        "audit_archive": archive_result,
+    }
 
 
 def _should_start_scheduler(app, force: bool = False) -> bool:
@@ -1282,6 +1369,7 @@ def run_scrape_cycle(app) -> None:
                     max_records,
                 )
                 _last_maintenance_skip_log_key = skip_key
+        maintenance_ok = True
         if run_maintenance and maintenance_needed:
             with _db_write_lock:
                 retention_metrics: dict[str, int] = {
@@ -1342,11 +1430,37 @@ def run_scrape_cycle(app) -> None:
                         "Maintenance cleanup failed during commit. attempted_metrics=%s",
                         retention_metrics,
                     )
+                    maintenance_ok = False
         if run_maintenance:
             try:
-                _log_security_policy_signals(app)
+                policy_signals = _log_security_policy_signals(app)
+                archive_ok = bool(
+                    ((policy_signals.get("audit_archive") or {}).get("ok", False))
+                )
+                if not archive_ok:
+                    maintenance_ok = False
+                    logger.warning(
+                        "Maintenance security policy checks did not complete successfully. "
+                        "window_start=%s policy=%s",
+                        maintenance_window_start.isoformat()
+                        if maintenance_window_start
+                        else "n/a",
+                        policy_signals,
+                    )
             except Exception:
+                maintenance_ok = False
                 logger.exception("Security policy check failed during maintenance.")
+            if maintenance_ok:
+                _mark_maintenance_window_completed(maintenance_window_start)
+                _last_maintenance_skip_log_key = None
+            else:
+                logger.warning(
+                    "Maintenance window left open for retry due to incomplete tasks. "
+                    "window_start=%s",
+                    maintenance_window_start.isoformat()
+                    if maintenance_window_start
+                    else "n/a",
+                )
 
         device_rows = (
             Device.query.with_entities(Device.id, Device.alive_check_method)
