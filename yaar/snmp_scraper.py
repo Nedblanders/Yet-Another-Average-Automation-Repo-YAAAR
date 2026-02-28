@@ -1083,8 +1083,11 @@ def _walk_loop(app) -> None:
 def _execute_ping_task(app, device_id: int) -> None:
     device = Device.query.get(device_id)
     if not device:
+        db.session.rollback()
         return
     snapshot = build_poll_snapshot(device)
+    # Avoid holding a pooled DB connection during network I/O.
+    db.session.remove()
     ping_timeout = float(app.config.get("PING_TIMEOUT_SECONDS", 1) or 1)
     snmp_timeout = int(app.config.get("SNMP_TIMEOUT_SECONDS", 1))
     snmp_retries = int(app.config.get("SNMP_RETRIES", 1))
@@ -1125,9 +1128,12 @@ def _execute_ping_task(app, device_id: int) -> None:
 def _execute_snmp_task(app, device_id: int) -> None:
     device = Device.query.get(device_id)
     if not device:
+        db.session.rollback()
         return
     logger.debug("SNMP poll starting for device %s.", device_id)
     snapshot = build_poll_snapshot(device)
+    # Avoid holding a pooled DB connection during network I/O.
+    db.session.remove()
     ping_timeout = float(app.config.get("PING_TIMEOUT_SECONDS", 1) or 1)
     snmp_timeout = int(app.config.get("SNMP_TIMEOUT_SECONDS", 1))
     snmp_retries = int(app.config.get("SNMP_RETRIES", 1))
@@ -1177,8 +1183,11 @@ def _execute_snmp_task(app, device_id: int) -> None:
 def _execute_walk_task(app, device_id: int) -> None:
     device = Device.query.get(device_id)
     if not device:
+        db.session.rollback()
         return
     snapshot = build_poll_snapshot(device)
+    # Avoid holding a pooled DB connection during network I/O.
+    db.session.remove()
     roots = app.config.get("SNMP_WALK_ROOT_OIDS", [])
     snmp_timeout = int(app.config.get("SNMP_TIMEOUT_SECONDS", 1))
     snmp_retries = int(app.config.get("SNMP_RETRIES", 1))
@@ -1428,9 +1437,12 @@ def run_ipam_scan_cycle(app) -> None:
         with app.app_context():
             network = IpamNetwork.query.get(network_id)
             if not network:
+                db.session.rollback()
                 continue
+            network_cidr = network.cidr
+            db.session.remove()
             results = scan_network_hosts(
-                network,
+                network_cidr,
                 timeout_seconds=timeout_seconds,
                 max_workers=max_workers,
                 ping_attempts=ping_attempts,

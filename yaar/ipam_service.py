@@ -1144,7 +1144,7 @@ def _ping_host_wrapper(
 
 
 def scan_network_hosts(
-    network: IpamNetwork,
+    network: IpamNetwork | str,
     *,
     timeout_seconds: float = 2.0,
     max_workers: int = 64,
@@ -1152,7 +1152,8 @@ def scan_network_hosts(
     success_threshold: int = 2,
     retry_delay_seconds: float = 0.35,
 ) -> list[PingResult]:
-    network_obj = ipaddress.ip_network(network.cidr, strict=False)
+    cidr = network.cidr if isinstance(network, IpamNetwork) else str(network)
+    network_obj = ipaddress.ip_network(cidr, strict=False)
     hosts = [str(host) for host in network_obj.hosts()]
     if not hosts:
         return []
