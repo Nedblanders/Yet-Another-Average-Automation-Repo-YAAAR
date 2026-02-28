@@ -1,4 +1,5 @@
 $ConfigPath = Join-Path $PSScriptRoot "Config.ini"
+$LocalConfigPath = Join-Path $PSScriptRoot "Config.local.ini"
 
 $DefaultContainerName = "yaar_redis_broker"
 $DefaultRedisImage = "redis:7"
@@ -74,6 +75,19 @@ function Get-IniValue {
     return $DefaultValue
 }
 
+function Get-IniValueWithOverride {
+    param(
+        [hashtable]$PrimaryData,
+        [hashtable]$FallbackData,
+        [string]$Section,
+        [string]$Key,
+        [string]$DefaultValue
+    )
+
+    $fallbackValue = Get-IniValue -Data $FallbackData -Section $Section -Key $Key -DefaultValue $DefaultValue
+    return Get-IniValue -Data $PrimaryData -Section $Section -Key $Key -DefaultValue $fallbackValue
+}
+
 function Convert-ToPort {
     param(
         [string]$RawValue,
@@ -100,16 +114,17 @@ function Convert-ToPort {
 }
 
 function Load-DockerSettingsFromConfig {
-    if (-not (Test-Path $ConfigPath)) {
-        Write-Warning "Config.ini not found at '$ConfigPath'. Using default docker settings."
+    if (-not (Test-Path $ConfigPath) -and -not (Test-Path $LocalConfigPath)) {
+        Write-Warning "No config files found at '$ConfigPath' or '$LocalConfigPath'. Using default docker settings."
         return
     }
 
-    $ini = Read-IniFile -Path $ConfigPath
-    $configuredContainerName = Get-IniValue -Data $ini -Section "docker" -Key "container_name" -DefaultValue $DefaultContainerName
-    $configuredImage = Get-IniValue -Data $ini -Section "docker" -Key "redis_image" -DefaultValue $DefaultRedisImage
-    $configuredHostPortRaw = Get-IniValue -Data $ini -Section "docker" -Key "redis_host_port" -DefaultValue "$DefaultRedisHostPort"
-    $configuredContainerPortRaw = Get-IniValue -Data $ini -Section "docker" -Key "redis_container_port" -DefaultValue "$DefaultRedisContainerPort"
+    $baseIni = Read-IniFile -Path $ConfigPath
+    $localIni = Read-IniFile -Path $LocalConfigPath
+    $configuredContainerName = Get-IniValueWithOverride -PrimaryData $localIni -FallbackData $baseIni -Section "docker" -Key "container_name" -DefaultValue $DefaultContainerName
+    $configuredImage = Get-IniValueWithOverride -PrimaryData $localIni -FallbackData $baseIni -Section "docker" -Key "redis_image" -DefaultValue $DefaultRedisImage
+    $configuredHostPortRaw = Get-IniValueWithOverride -PrimaryData $localIni -FallbackData $baseIni -Section "docker" -Key "redis_host_port" -DefaultValue "$DefaultRedisHostPort"
+    $configuredContainerPortRaw = Get-IniValueWithOverride -PrimaryData $localIni -FallbackData $baseIni -Section "docker" -Key "redis_container_port" -DefaultValue "$DefaultRedisContainerPort"
 
     if ([string]::IsNullOrWhiteSpace($configuredContainerName)) {
         $configuredContainerName = $DefaultContainerName
@@ -340,7 +355,7 @@ function Get-YesNo {
 
 function Invoke-Check {
     Write-Host "Docker health check:"
-    Write-Host "Config file: $ConfigPath"
+    Write-Host "Config files: $ConfigPath (+ optional overrides from $LocalConfigPath)"
     Write-Host "Configured container name: $ContainerName"
     Write-Host "Configured Redis image: $RedisImage"
     Write-Host "Configured Redis ports: host=$RedisHostPort container=$RedisContainerPort"

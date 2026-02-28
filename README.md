@@ -29,6 +29,13 @@ Option B: Config.ini
 community_key = PASTE_FERNET_KEY
 ```
 
+Option C: Config.local.ini (local-only overrides)
+```ini
+[snmp]
+community_key = PASTE_FERNET_KEY
+```
+`Config.local.ini` is loaded after `Config.ini`, so it overrides matching keys and stays local (already git-ignored).
+
 To generate a key:
 ```powershell
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -37,7 +44,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ## 4) Configure Socket.IO message queue (required for real-time updates)
 Real-time UI updates require a Redis message queue.
 
-### Configure `Config.ini`
+### Configure `Config.ini` or `Config.local.ini`
 ```ini
 [docker]
 container_name = yaar_redis_broker

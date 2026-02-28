@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 _CONFIG_FILENAME = "Config.ini"
+_LOCAL_CONFIG_FILENAME = "Config.local.ini"
 _DEFAULT_PROFILE_FORMATS = {"JPEG": "jpg", "PNG": "png", "GIF": "gif"}
 _ENV_TRUE_VALUES = {"1", "true", "yes", "on"}
 _ENV_FALSE_VALUES = {"0", "false", "no", "off"}
@@ -15,9 +16,24 @@ def get_config_path() -> Path:
     return Path(__file__).resolve().parents[1] / _CONFIG_FILENAME
 
 
-def load_config(config_path: Path | None = None) -> ConfigParser:
+def get_local_config_path(base_config_path: Path | None = None) -> Path:
+    config_path = base_config_path or get_config_path()
+    return config_path.with_name(_LOCAL_CONFIG_FILENAME)
+
+
+def load_config(
+    config_path: Path | None = None,
+    *,
+    include_local_overrides: bool = True,
+) -> ConfigParser:
     config = ConfigParser(interpolation=None) # Disable interpolation so logging format strings remain intact.
-    config.read(config_path or get_config_path())
+    base_config_path = Path(config_path) if config_path else get_config_path()
+    config_paths = [base_config_path]
+    if include_local_overrides:
+        local_config_path = get_local_config_path(base_config_path)
+        if local_config_path != base_config_path:
+            config_paths.append(local_config_path)
+    config.read([str(path) for path in config_paths])
     return config
 
 

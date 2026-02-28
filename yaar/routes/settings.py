@@ -531,7 +531,7 @@ def _build_poller_status_payload(poller_status: dict[str, object]) -> dict[str, 
 
 
 def _write_logging_config(form: LoggingSettingsForm) -> None:
-    config = load_config()
+    config = load_config(include_local_overrides=False)
     if not config.has_section("logging"):
         config.add_section("logging")
     level = (form.level.data or "INFO").strip().upper()
@@ -628,7 +628,7 @@ def _list_database_backups(limit: int = 10) -> list[dict[str, str | int]]:
 
 
 def _write_snmp_config(form: SnmpSettingsForm) -> None:
-    config = load_config()
+    config = load_config(include_local_overrides=False)
     if not config.has_section("snmp"):
         config.add_section("snmp")
     config.set("snmp", "walk_enabled", "true" if form.walk_enabled.data else "false")
@@ -669,7 +669,7 @@ def _write_snmp_config(form: SnmpSettingsForm) -> None:
 
 
 def _write_snmp_defaults(form: SnmpDefaultsForm) -> None:
-    config = load_config()
+    config = load_config(include_local_overrides=False)
     if not config.has_section("snmp"):
         config.add_section("snmp")
     if form.ping_interval_seconds.data is not None:
