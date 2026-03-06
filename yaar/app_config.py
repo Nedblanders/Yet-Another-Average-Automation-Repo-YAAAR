@@ -164,6 +164,60 @@ def apply_app_config(app, config: ConfigParser) -> None:
         "script_execution_enabled",
         False,
     )
+    app.config["SCRIPT_SANDBOX_RUNTIME"] = _get_str(
+        config,
+        "app",
+        "script_sandbox_runtime",
+        "wrapper",
+    ).strip().lower()
+    app.config["SCRIPT_SANDBOX_IMAGE"] = _get_str(
+        config,
+        "app",
+        "script_sandbox_image",
+        "python:3.11-slim",
+    ).strip()
+    app.config["SCRIPT_SANDBOX_NETWORK_MODE"] = _get_str(
+        config,
+        "app",
+        "script_sandbox_network_mode",
+        "none",
+    ).strip().lower()
+    app.config["SCRIPT_SANDBOX_TIMEOUT_SECONDS"] = _get_int(
+        config,
+        "app",
+        "script_sandbox_timeout_seconds",
+        120,
+    )
+    app.config["SCRIPT_SANDBOX_PIDS_LIMIT"] = _get_int(
+        config,
+        "app",
+        "script_sandbox_pids_limit",
+        128,
+    )
+    app.config["SCRIPT_SANDBOX_MEMORY_LIMIT_MB"] = _get_int(
+        config,
+        "app",
+        "script_sandbox_memory_limit_mb",
+        256,
+    )
+    app.config["SCRIPT_SANDBOX_CPU_LIMIT"] = _get_float(
+        config,
+        "app",
+        "script_sandbox_cpu_limit",
+        0.5,
+    )
+    app.config["SCRIPT_SANDBOX_DRY_RUN"] = _get_bool(
+        config,
+        "app",
+        "script_sandbox_dry_run",
+        True,
+    )
+    app.config["SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL"] = _get_bool(
+        config,
+        "app",
+        "script_sandbox_require_host_key_approval",
+        True,
+    )
     if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:///"):
         engine_options = app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {})
         connect_args = dict(engine_options.get("connect_args", {}))

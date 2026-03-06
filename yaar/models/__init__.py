@@ -6,6 +6,7 @@ from yaar.models.user import User
 from yaar.models.script import Script
 from yaar.models.script_version import ScriptVersion
 from yaar.models.notification import UserNotification
+from yaar.models.script_execution import ScriptExecution
 from yaar.models.ping_sample import DevicePingSample
 from yaar.models.snmp_sample import DeviceSnmpSample
 from yaar.models.snmp_walk import DeviceSnmpWalk
@@ -42,6 +43,7 @@ __all__ = [
     "Script",
     "ScriptVersion",
     "UserNotification",
+    "ScriptExecution",
     "DevicePingSample",
     "DeviceSnmpSample",
     "DeviceSnmpWalk",

@@ -2,6 +2,7 @@ import importlib.util
 import sys
 import types
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from flask import Flask
@@ -56,7 +57,8 @@ if "ping3" not in sys.modules:
     sys.modules["ping3"] = ping3_stub
 
 
-from yaar.routes.main import script_launcher_execute
+from yaar.execution_sandbox import SandboxExecutionResult
+from yaar.routes.main import script_launcher_execute, script_launcher_mode
 
 
 class _ExecutionTestUser(UserMixin):
@@ -71,6 +73,7 @@ class ExecutionAuditTests(unittest.TestCase):
         self.app.config["SECRET_KEY"] = "execution-audit-test"
         self.app.config["TESTING"] = True
         self.app.config["SCRIPT_EXECUTION_ENABLED"] = True
+        self.app.config["SCRIPT_SANDBOX_DRY_RUN"] = True
 
         login_manager = LoginManager()
         login_manager.init_app(self.app)
@@ -82,28 +85,132 @@ class ExecutionAuditTests(unittest.TestCase):
                 return self.user
             return None
 
-    def test_unimplemented_execution_path_is_audited(self) -> None:
+    def test_sandbox_dry_run_execution_path_is_audited(self) -> None:
+        fake_script = SimpleNamespace(id=101, name="Audit Script", version=3)
+        fake_targets = [SimpleNamespace(host="192.0.2.10", port=22)]
+        fake_target_metadata = [
+            {
+                "device_id": 55,
+                "hostname": "edge-01",
+                "ip_address": "192.0.2.10",
+                "port": 22,
+            }
+        ]
+        fake_result = SandboxExecutionResult(
+            ok=True,
+            execution_id="exec-audit-ok",
+            runtime="docker",
+            started=False,
+            exit_code=None,
+            duration_seconds=0.0,
+            stdout="Sandbox dry-run mode enabled. Command was not executed.",
+            stderr="",
+            command_preview="docker run ...",
+        )
         with self.app.test_request_context(
             "/api/script_launcher/execute",
             method="POST",
+            json={
+                "script_id": fake_script.id,
+                "device_ids": [55],
+            },
         ):
             login_user(self.user)
-            with patch("yaar.routes.main.record_audit_event") as mock_record:
+            with patch("yaar.routes.main.record_audit_event") as mock_record, patch(
+                "yaar.routes.main._resolve_execution_commands",
+                return_value=(fake_script, ["show version"]),
+            ), patch(
+                "yaar.routes.main._resolve_execution_targets",
+                return_value=(fake_targets, fake_target_metadata),
+            ), patch(
+                "yaar.routes.main._find_unapproved_targets",
+                return_value=[],
+            ), patch(
+                "yaar.routes.main._persist_script_execution",
+                return_value=None,
+            ), patch(
+                "yaar.routes.main.launch_sandbox_execution",
+                return_value=fake_result,
+            ):
                 response, status_code = script_launcher_execute()
 
-        self.assertEqual(status_code, 501)
+        self.assertEqual(status_code, 202)
         payload = response.get_json()
-        self.assertFalse(payload.get("ok"))
-        self.assertEqual(
-            payload.get("error"),
-            "Script execution workflow is not implemented yet.",
-        )
+        self.assertTrue(payload.get("ok"))
+        self.assertFalse(payload.get("execution_started"))
+        self.assertEqual(payload.get("sandbox_runtime"), "docker")
+        self.assertIsNotNone(payload.get("execution_id"))
         self.assertEqual(mock_record.call_count, 1)
         kwargs = mock_record.call_args.kwargs
-        self.assertEqual(kwargs.get("event_type"), "execution_attempt_denied")
+        self.assertEqual(kwargs.get("event_type"), "execution_sandbox_prepared")
         details = kwargs.get("details") or {}
-        self.assertEqual(details.get("reason"), "workflow_unimplemented")
+        self.assertEqual(details.get("command_count"), 1)
+        self.assertEqual(details.get("target_count"), 1)
 
+    def test_script_launcher_mode_toggle_is_audited(self) -> None:
+        with self.app.test_request_context(
+            "/api/script_launcher/mode",
+            method="POST",
+            json={"mode": "production"},
+        ):
+            login_user(self.user)
+            with patch("yaar.routes.main.record_audit_event") as mock_record, patch(
+                "yaar.routes.main._check_docker_runtime",
+                return_value=(True, "Docker ok"),
+            ):
+                response = script_launcher_mode()
+
+        if isinstance(response, tuple):
+            flask_response, status_code = response
+        else:
+            flask_response, status_code = response, response.status_code
+        self.assertEqual(status_code, 200)
+        payload = flask_response.get_json()
+        self.assertTrue(payload.get("ok"))
+        self.assertEqual(payload.get("mode"), "production")
+        self.assertFalse(self.app.config["SCRIPT_SANDBOX_DRY_RUN"])
+        self.assertEqual(mock_record.call_count, 1)
+        kwargs = mock_record.call_args.kwargs
+        self.assertEqual(kwargs.get("event_type"), "execution_mode_changed")
+
+    def test_script_launcher_mode_rejects_invalid_value(self) -> None:
+        with self.app.test_request_context(
+            "/api/script_launcher/mode",
+            method="POST",
+            json={"mode": "invalid"},
+        ):
+            login_user(self.user)
+            response = script_launcher_mode()
+
+        if isinstance(response, tuple):
+            flask_response, status_code = response
+        else:
+            flask_response, status_code = response, response.status_code
+        self.assertEqual(status_code, 400)
+        payload = flask_response.get_json()
+        self.assertFalse(payload.get("ok"))
+        self.assertIn("dry-run", payload.get("error", ""))
+
+    def test_script_launcher_mode_requires_admin(self) -> None:
+        self.user.is_admin = False
+        with self.app.test_request_context(
+            "/api/script_launcher/mode",
+            method="POST",
+            json={"mode": "production"},
+        ):
+            login_user(self.user)
+            with patch("yaar.access_control.record_audit_event", return_value=None):
+                response = script_launcher_mode()
+        self.user.is_admin = True
+
+        if isinstance(response, tuple):
+            flask_response, status_code = response
+        else:
+            flask_response, status_code = response, response.status_code
+        self.assertEqual(status_code, 403)
+        payload = flask_response.get_json()
+        self.assertFalse(payload.get("ok"))
+        self.assertIn("Admin access required", payload.get("error", ""))
 
 if __name__ == "__main__":
     unittest.main()

@@ -195,6 +195,39 @@
                 <div class="text-danger small">{{ device_form.snmp_v3_priv_key.errors[0] }}</div>
               {% endif %}
             </div>
+            <div class="col-12 col-md-4">
+              <div class="form-check mt-4">
+                {{ device_form.script_execution_enabled(
+                  class="form-check-input",
+                  disabled=(not current_user.is_admin)
+                ) }}
+                <label class="form-check-label" for="{{ device_form.script_execution_enabled.id }}">
+                  {{ device_form.script_execution_enabled.label.text }}
+                </label>
+              </div>
+              <div class="form-text">
+                {% if current_user.is_admin %}
+                  Enable this only for Cisco devices approved for script execution.
+                {% else %}
+                  Only administrators can modify this setting.
+                {% endif %}
+              </div>
+            </div>
+            <div class="col-12 col-md-4">
+              <label class="form-label" for="{{ device_form.ssh_username.id }}">{{ device_form.ssh_username.label.text }}</label>
+              {{ device_form.ssh_username(class="form-control") }}
+              {% if device_form.ssh_username.errors %}
+                <div class="text-danger small">{{ device_form.ssh_username.errors[0] }}</div>
+              {% endif %}
+            </div>
+            {% set ssh_placeholder = "Leave blank to keep existing" if device.ssh_password_secret_id else "Optional" %}
+            <div class="col-12 col-md-4">
+              <label class="form-label" for="{{ device_form.ssh_password.id }}">{{ device_form.ssh_password.label.text }}</label>
+              {{ device_form.ssh_password(class="form-control", placeholder=ssh_placeholder) }}
+              {% if device_form.ssh_password.errors %}
+                <div class="text-danger small">{{ device_form.ssh_password.errors[0] }}</div>
+              {% endif %}
+            </div>
           </div>
 
           <div class="mt-3 d-grid gap-2 d-sm-flex">

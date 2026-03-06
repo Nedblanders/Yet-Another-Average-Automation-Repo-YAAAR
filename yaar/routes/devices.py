@@ -13,6 +13,7 @@ from flask import (
 )
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, OperationalError
 from werkzeug.datastructures import MultiDict
 
@@ -98,16 +99,19 @@ def _populate_device_form(form: DeviceForm, device: Device | None = None) -> Non
     form.site_id.choices = _build_site_choices()
     if device is None:
         form.has_snmp_community = False
+        form.has_ssh_password = False
         if not form.is_submitted():
             form.device_type.data = DEVICE_TYPE_OTHER
             form.alive_check_method.data = "ping"
             form.snmp_port.data = 161
+            form.script_execution_enabled.data = False
         return
     form.has_snmp_community = bool(
         device.snmp_secret_id or device.snmp_community_encrypted
     )
     form.has_snmp_v3_auth = bool(device.snmp_v3_auth_secret_id)
     form.has_snmp_v3_priv = bool(device.snmp_v3_priv_secret_id)
+    form.has_ssh_password = bool(device.ssh_password_secret_id)
     if form.is_submitted():
         return
     form.hostname.data = device.hostname
@@ -131,6 +135,8 @@ def _populate_device_form(form: DeviceForm, device: Device | None = None) -> Non
     form.snmp_v3_user.data = device.snmp_v3_user or ""
     form.snmp_v3_auth_protocol.data = device.snmp_v3_auth_protocol or "none"
     form.snmp_v3_priv_protocol.data = device.snmp_v3_priv_protocol or "none"
+    form.script_execution_enabled.data = bool(device.script_execution_enabled)
+    form.ssh_username.data = device.ssh_username or ""
 
 
 def _apply_device_form(device: Device, form: DeviceForm) -> None:
@@ -154,6 +160,8 @@ def _apply_device_form(device: Device, form: DeviceForm) -> None:
             "status",
             "alive_check_method",
             "snmp_port",
+            "script_execution_enabled",
+            "ssh_username",
         ]
         old_values = {field: getattr(device, field) for field in tracked_fields}
 
@@ -197,6 +205,14 @@ def _apply_device_form(device: Device, form: DeviceForm) -> None:
         device.snmp_v3_auth_key = form.snmp_v3_auth_key.data.strip()
     if form.snmp_v3_priv_key.data:
         device.snmp_v3_priv_key = form.snmp_v3_priv_key.data.strip()
+    if (
+        current_user.is_authenticated
+        and bool(getattr(current_user, "is_admin", False))
+    ):
+        device.script_execution_enabled = bool(form.script_execution_enabled.data)
+    device.ssh_username = (form.ssh_username.data or "").strip() or None
+    if form.ssh_password.data:
+        device.ssh_password = form.ssh_password.data.strip()
     device.last_updated = datetime.utcnow()
 
     if old_values:
@@ -271,6 +287,9 @@ def _device_form_payload_from_device(device: Device) -> dict[str, str]:
         "snmp_v3_auth_key": "",
         "snmp_v3_priv_protocol": device.snmp_v3_priv_protocol or "none",
         "snmp_v3_priv_key": "",
+        "script_execution_enabled": "y" if device.script_execution_enabled else "",
+        "ssh_username": device.ssh_username or "",
+        "ssh_password": "",
         "site_id": str(device.site_id or 0),
     }
 
@@ -1941,7 +1960,11 @@ def learn_device(device_id: int):
         flash("SNMP community not configured for this device.", "warning")
         return redirect(url_for("main.device_manager"))
 
-    queued = _queue_device_poll_job(device.id, "snmp", "manual_snmp_learn")
+    queued = _queue_device_poll_job(
+        device.id,
+        "snmp",
+        "manual_snmp_learn",
+    )
     if not queued:
         flash("Database is busy. Please retry the request.", "warning")
     else:
@@ -1979,7 +2002,11 @@ def relearn_device(device_id: int):
             flash("SNMP community decrypt failed.", "warning")
             return redirect(url_for("main.device_manager"))
 
-    queued = _queue_device_poll_job(device.id, "snmp", "manual_snmp_relearn")
+    queued = _queue_device_poll_job(
+        device.id,
+        "snmp",
+        "manual_snmp_relearn",
+    )
     if not queued:
         flash("Database is busy. Please retry the request.", "warning")
     else:

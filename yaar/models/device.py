@@ -73,6 +73,21 @@ class Device(db.Model):
         foreign_keys=[snmp_v3_priv_secret_id],
     )
     snmp_walk_mode = db.Column(db.String(16), nullable=True)
+    script_execution_enabled = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=False,
+    )
+    ssh_username = db.Column(db.String(64), nullable=True)
+    ssh_password_secret_id = db.Column(
+        db.Integer,
+        db.ForeignKey("secret_store.id"),
+        nullable=True,
+    )
+    ssh_password_secret = db.relationship(
+        "SecretStore",
+        foreign_keys=[ssh_password_secret_id],
+    )
     enrollment_source = db.Column(db.String(16), nullable=False, default="manual")
     enrollment_completed = db.Column(db.Boolean, nullable=False, default=True)
     site_id = db.Column(db.Integer, db.ForeignKey("sites.id"), nullable=True)
@@ -251,6 +266,45 @@ class Device(db.Model):
             if old:
                 old.active = False
 
+    @property
+    def ssh_password(self) -> str | None:
+        if self.ssh_password_secret_id:
+            try:
+                secret = self.ssh_password_secret
+                if secret and secret.ciphertext:
+                    return decrypt_secret(secret.ciphertext)
+            except Exception:
+                return None
+        return None
+
+    @ssh_password.setter
+    def ssh_password(self, value: str | None) -> None:
+        from yaar.models.secret_store import SecretStore
+
+        old_secret_id = self.ssh_password_secret_id
+        if value:
+            identifier = (
+                str(self.id)
+                if self.id is not None
+                else (self.hostname or self.ip_address or "unknown")
+            )
+            secret = SecretStore(
+                name=f"device:{identifier}:ssh_password",
+                secret_type="ssh_password",
+                ciphertext=encrypt_secret(value),
+                active=True,
+            )
+            db.session.add(secret)
+            db.session.flush()
+            self.ssh_password_secret_id = secret.id
+        else:
+            self.ssh_password_secret_id = None
+
+        if old_secret_id:
+            old = SecretStore.query.get(old_secret_id)
+            if old:
+                old.active = False
+
     def __repr__(self):
         return (
             f"Id={self.id}, Hostname={self.hostname}, IP Address={self.ip_address}, "
@@ -294,6 +348,8 @@ class Device(db.Model):
             "alive_check_method": self.alive_check_method,
             "snmp_port": self.snmp_port,
             "snmp_walk_mode": self.snmp_walk_mode,
+            "script_execution_enabled": bool(self.script_execution_enabled),
+            "ssh_username": self.ssh_username,
             "enrollment_source": self.normalized_enrollment_source,
             "enrollment_completed": bool(self.enrollment_completed),
         }

@@ -21,6 +21,35 @@
       </div>
     </div>
 
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+          <h2 class="h5 mb-0">Workspace Overview</h2>
+          <div class="text-muted small">Draft scripts must be approved before execution.</div>
+        </div>
+        <div class="row g-3">
+          <div class="col-12 col-md-6 col-xl-4">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="text-uppercase text-muted small">Current Script</div>
+              <div class="fw-semibold" id="approvalCurrentScript">None selected</div>
+            </div>
+          </div>
+          <div class="col-12 col-md-6 col-xl-4">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="text-uppercase text-muted small">Approval State</div>
+              <div class="fw-semibold" id="approvalCurrentState">Draft</div>
+            </div>
+          </div>
+          <div class="col-12 col-xl-4">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="text-uppercase text-muted small">Execution Eligibility</div>
+              <div class="fw-semibold" id="approvalExecutionEligibility">Not eligible</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="alert d-none" id="workspaceAlert" role="alert"></div>
 
     <div class="card shadow-sm">
@@ -63,6 +92,36 @@
               </div>
             </div>
           </details>
+
+          <div class="card mt-4">
+            <div class="card-body">
+              <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+                <div>
+                  <h3 class="h6 mb-0">Approval</h3>
+                  <div class="text-muted small">Request administrator approval before execution.</div>
+                </div>
+                <span class="badge text-bg-secondary" id="approvalBadge">Draft</span>
+              </div>
+              <div class="row g-3 mt-2">
+                <div class="col-12 col-md-6">
+                  <label class="form-label" for="approvalReviewerSearch">Administrator reviewer</label>
+                  <input type="search" class="form-control" id="approvalReviewerSearch" placeholder="Search admin user">
+                  <div class="list-group mt-2 d-none" id="approvalReviewerResults"></div>
+                  <div class="form-text" id="approvalReviewerSelected">No reviewer selected.</div>
+                </div>
+                <div class="col-12 col-md-6">
+                  <label class="form-label" for="approvalMessage">Approval message (optional)</label>
+                  <textarea class="form-control" id="approvalMessage" rows="3" placeholder="Add context for reviewer"></textarea>
+                </div>
+              </div>
+              <div class="mt-3 d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-outline-primary btn-sm" id="requestApprovalBtn">Request approval</button>
+                <button type="button" class="btn btn-success btn-sm{% if not is_admin %} d-none{% endif %}" id="approveNowBtn">Approve now</button>
+                <button type="button" class="btn btn-outline-danger btn-sm{% if not is_admin %} d-none{% endif %}" id="rejectNowBtn">Reject</button>
+              </div>
+              <div class="small text-muted mt-2" id="approvalMeta">No approval request submitted.</div>
+            </div>
+          </div>
 
           <div class="mt-4">
             <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
@@ -159,8 +218,11 @@
   <script nonce="{{ csp_nonce }}">
     (() => {
       const canManage = {{ 'true' if can_manage else 'false' }};
+      const isAdmin = {{ 'true' if is_admin else 'false' }};
+      const currentUserId = {{ current_user.id if current_user.is_authenticated else 'null' }};
       const apiBase = "{{ url_for('main.create_script') }}";
       const workspaceBase = "{{ url_for('main.script_workspace') }}";
+      const approverApi = "{{ url_for('main.list_script_approvers') }}";
       const csrfToken = document.getElementById("csrfToken")?.value;
       const placeholderPattern = /\{\{\s*([\w.-]+)\s*\}\}/g;
       const placeholderToken = (name) => "{" + "{" + name + "}" + "}";
@@ -168,6 +230,9 @@
       const elements = {
         workspaceSub: document.getElementById("workspaceSub"),
         workspaceAlert: document.getElementById("workspaceAlert"),
+        approvalCurrentScript: document.getElementById("approvalCurrentScript"),
+        approvalCurrentState: document.getElementById("approvalCurrentState"),
+        approvalExecutionEligibility: document.getElementById("approvalExecutionEligibility"),
         workspaceEmpty: document.getElementById("workspaceEmpty"),
         workspaceForm: document.getElementById("workspaceForm"),
         editName: document.getElementById("editName"),
@@ -195,6 +260,15 @@
         compareDiff: document.getElementById("compareDiff"),
         saveScriptBtn: document.getElementById("saveScriptBtn"),
         resetScriptBtn: document.getElementById("resetScriptBtn"),
+        approvalBadge: document.getElementById("approvalBadge"),
+        approvalReviewerSearch: document.getElementById("approvalReviewerSearch"),
+        approvalReviewerResults: document.getElementById("approvalReviewerResults"),
+        approvalReviewerSelected: document.getElementById("approvalReviewerSelected"),
+        approvalMessage: document.getElementById("approvalMessage"),
+        requestApprovalBtn: document.getElementById("requestApprovalBtn"),
+        approveNowBtn: document.getElementById("approveNowBtn"),
+        rejectNowBtn: document.getElementById("rejectNowBtn"),
+        approvalMeta: document.getElementById("approvalMeta"),
       };
 
       const state = {
@@ -212,6 +286,9 @@
         compareBaseCommands: null,
         compareTimer: null,
         previewTimer: null,
+        approval: null,
+        selectedReviewer: null,
+        approverSearchTimer: null,
       };
 
       const buildHeaders = () => ({
@@ -220,6 +297,162 @@
       });
 
       const generateId = () => `id_${Math.random().toString(36).slice(2)}${Date.now()}`;
+
+      const titleize = (value) =>
+        String(value || "")
+          .replaceAll("_", " ")
+          .replace(/\b\w/g, (char) => char.toUpperCase()) || "-";
+
+      const approvalBadgeClass = (stateValue) => {
+        const value = String(stateValue || "draft").toLowerCase();
+        if (value === "approved") return "text-bg-success";
+        if (value === "pending") return "text-bg-info";
+        if (value === "rejected") return "text-bg-danger";
+        return "text-bg-secondary";
+      };
+
+      const isExecutionEligible = (script) =>
+        Boolean(
+          script &&
+          String(script.status || "").toLowerCase() === "enabled" &&
+          String(script.review_status || "").toLowerCase() === "approved"
+        );
+
+      const renderApprovalOverview = (script) => {
+        if (elements.approvalCurrentScript) {
+          elements.approvalCurrentScript.textContent = script?.name || "None selected";
+        }
+        const approvalState = script?.approval?.state || script?.review_status || "draft";
+        if (elements.approvalCurrentState) {
+          elements.approvalCurrentState.textContent = titleize(approvalState);
+        }
+        if (elements.approvalExecutionEligibility) {
+          elements.approvalExecutionEligibility.textContent = isExecutionEligible(script)
+            ? "Eligible"
+            : "Not eligible";
+        }
+      };
+
+      const renderApprovalControls = (script) => {
+        const approval = script?.approval || {};
+        state.approval = approval;
+        const approvalState = approval.state || script?.review_status || "draft";
+        if (elements.approvalBadge) {
+          elements.approvalBadge.className = `badge ${approvalBadgeClass(approvalState)}`;
+          elements.approvalBadge.textContent = titleize(approvalState);
+        }
+        if (elements.approvalMeta) {
+          const requestedBy = approval.requested_by ? `Requested by ${approval.requested_by}` : "";
+          const requestedAt = approval.requested_at ? ` at ${approval.requested_at}` : "";
+          const reviewer = approval.requested_reviewer ? `Reviewer: ${approval.requested_reviewer}.` : "";
+          const reviewedBy = approval.reviewed_by ? `Reviewed by ${approval.reviewed_by}.` : "";
+          const reviewedAt = approval.reviewed_at ? ` Reviewed at ${approval.reviewed_at}.` : "";
+          const reviewMessage = approval.review_message ? ` ${approval.review_message}` : "";
+          if (approvalState === "pending") {
+            elements.approvalMeta.textContent = `${requestedBy}${requestedAt}. ${reviewer}`.trim() || "Approval pending.";
+          } else if (approvalState === "approved" || approvalState === "rejected") {
+            elements.approvalMeta.textContent = `${reviewedBy}${reviewedAt}${reviewMessage}`.trim() || titleize(approvalState);
+          } else {
+            elements.approvalMeta.textContent = "No approval request submitted.";
+          }
+        }
+      };
+
+      const setSelectedReviewer = (reviewer) => {
+        state.selectedReviewer = reviewer || null;
+        if (elements.approvalReviewerSelected) {
+          if (!reviewer) {
+            elements.approvalReviewerSelected.textContent = "No reviewer selected.";
+          } else {
+            elements.approvalReviewerSelected.textContent = `Selected reviewer: ${reviewer.display_name} (${reviewer.username})`;
+          }
+        }
+      };
+
+      const renderApproverResults = (approvers) => {
+        if (!elements.approvalReviewerResults) return;
+        elements.approvalReviewerResults.innerHTML = "";
+        if (!approvers.length) {
+          elements.approvalReviewerResults.classList.add("d-none");
+          return;
+        }
+        approvers.forEach((approver) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "list-group-item list-group-item-action";
+          button.dataset.approverId = approver.id;
+          button.textContent = `${approver.display_name} (${approver.username})`;
+          elements.approvalReviewerResults.appendChild(button);
+        });
+        elements.approvalReviewerResults.classList.remove("d-none");
+      };
+
+      const fetchApprovers = async (query) => {
+        const response = await fetch(`${approverApi}?q=${encodeURIComponent(query || "")}`);
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+          throw new Error(data.error || "Unable to load approvers.");
+        }
+        return Array.isArray(data.approvers) ? data.approvers : [];
+      };
+
+      const submitApprovalRequest = async (options = {}) => {
+        if (!state.currentId) {
+          showAlert("Save the script before requesting approval.");
+          return;
+        }
+        clearAlert();
+        const directApprove = Boolean(options.directApprove);
+        const payload = {
+          message: elements.approvalMessage?.value?.trim() || "",
+        };
+        if (directApprove) {
+          payload.direct_approve = true;
+        } else {
+          if (!state.selectedReviewer || !state.selectedReviewer.id) {
+            showAlert("Select an administrator reviewer.");
+            return;
+          }
+          payload.reviewer_id = state.selectedReviewer.id;
+        }
+        try {
+          const response = await fetch(`${apiBase}/${state.currentId}/request_approval`, {
+            method: "POST",
+            headers: buildHeaders(),
+            body: JSON.stringify(payload),
+          });
+          const data = await response.json();
+          if (!response.ok || !data.ok) {
+            throw new Error(data.error || "Failed to submit approval request.");
+          }
+          await loadScript(state.currentId, { silent: true });
+          showAlert(directApprove ? "Script approved." : "Approval request sent.", "success");
+        } catch (error) {
+          showAlert(error.message || "Failed to submit approval request.");
+        }
+      };
+
+      const submitApprovalDecision = async (action) => {
+        if (!isAdmin) return;
+        if (!state.currentId) return;
+        clearAlert();
+        const message = elements.approvalMessage?.value?.trim() || "";
+        try {
+          const response = await fetch(`${apiBase}/${state.currentId}/approval_decision`, {
+            method: "POST",
+            headers: buildHeaders(),
+            body: JSON.stringify({ action, message }),
+          });
+          const data = await response.json();
+          if (!response.ok || !data.ok) {
+            throw new Error(data.error || "Failed to update approval decision.");
+          }
+          await loadScript(state.currentId, { silent: true });
+          showAlert(`Script ${action === "approve" ? "approved" : "rejected"}.`, "success");
+        } catch (error) {
+          showAlert(error.message || "Failed to update approval decision.");
+        }
+      };
 
       const showAlert = (message, level = "danger") => {
         if (!elements.workspaceAlert) return;
@@ -266,6 +499,15 @@
             }
             field.disabled = !enabled;
           });
+        }
+        if (!isAdmin && elements.editReviewStatus) {
+          elements.editReviewStatus.disabled = true;
+        }
+        if (!isAdmin && elements.approveNowBtn) {
+          elements.approveNowBtn.disabled = true;
+        }
+        if (!isAdmin && elements.rejectNowBtn) {
+          elements.rejectNowBtn.disabled = true;
         }
       };
 
@@ -747,10 +989,21 @@
         elements.editStatus.value = "enabled";
         elements.editReviewStatus.value = "draft";
         elements.editCommands.value = "";
+        if (elements.approvalMessage) {
+          elements.approvalMessage.value = "";
+        }
         state.lineItems = [];
         state.dynamicValues = [];
+        state.approval = null;
         renderLineEditor();
         renderDynamicValues();
+        setSelectedReviewer(null);
+        if (elements.approvalReviewerResults) {
+          elements.approvalReviewerResults.classList.add("d-none");
+          elements.approvalReviewerResults.innerHTML = "";
+        }
+        renderApprovalOverview(null);
+        renderApprovalControls(null);
         populateVersionSelect([]);
         clearCompare("Select a version to compare.");
         schedulePreviewUpdate();
@@ -765,8 +1018,21 @@
         elements.editCommands.value = script.commands || "";
         state.lineItems = buildLineItemsFromText(script.commands || "");
         state.dynamicValues = Array.isArray(script.dynamic_values) ? script.dynamic_values : [];
+        state.approval = script.approval || null;
         renderLineEditor();
         renderDynamicValues();
+        renderApprovalOverview(script);
+        renderApprovalControls(script);
+        const approval = script.approval || {};
+        if (approval.requested_reviewer_id && approval.requested_reviewer) {
+          setSelectedReviewer({
+            id: approval.requested_reviewer_id,
+            username: approval.requested_reviewer,
+            display_name: approval.requested_reviewer,
+          });
+        } else {
+          setSelectedReviewer(null);
+        }
         populateVersionSelect(script.versions || []);
         clearCompare("Select a version to compare.");
         schedulePreviewUpdate();
@@ -1034,6 +1300,64 @@
 
       if (elements.previewToggle) {
         elements.previewToggle.addEventListener("change", renderPreview);
+      }
+
+      if (elements.approvalReviewerSearch) {
+        elements.approvalReviewerSearch.addEventListener("input", () => {
+          const query = elements.approvalReviewerSearch.value.trim();
+          if (state.approverSearchTimer) {
+            window.clearTimeout(state.approverSearchTimer);
+          }
+          state.approverSearchTimer = window.setTimeout(async () => {
+            if (!query) {
+              renderApproverResults([]);
+              return;
+            }
+            try {
+              const approvers = await fetchApprovers(query);
+              renderApproverResults(approvers);
+            } catch (_error) {
+              renderApproverResults([]);
+            }
+          }, 180);
+        });
+      }
+
+      if (elements.approvalReviewerResults) {
+        elements.approvalReviewerResults.addEventListener("click", (event) => {
+          const button = event.target.closest("[data-approver-id]");
+          if (!button) return;
+          const approverId = Number(button.dataset.approverId);
+          if (!Number.isInteger(approverId) || approverId <= 0) return;
+          const label = button.textContent || "";
+          setSelectedReviewer({
+            id: approverId,
+            username: label,
+            display_name: label,
+          });
+          if (elements.approvalReviewerSearch) {
+            elements.approvalReviewerSearch.value = label;
+          }
+          renderApproverResults([]);
+        });
+      }
+
+      if (elements.requestApprovalBtn) {
+        elements.requestApprovalBtn.addEventListener("click", () => {
+          submitApprovalRequest({ directApprove: false });
+        });
+      }
+
+      if (elements.approveNowBtn) {
+        elements.approveNowBtn.addEventListener("click", () => {
+          submitApprovalDecision("approve");
+        });
+      }
+
+      if (elements.rejectNowBtn) {
+        elements.rejectNowBtn.addEventListener("click", () => {
+          submitApprovalDecision("reject");
+        });
       }
 
       if (elements.compareBtn) {

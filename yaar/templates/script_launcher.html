@@ -3,27 +3,591 @@
 
 {% block main %}
   <div class="container">
-    <div class="mb-4">
+    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
       <div>
         <h1 class="mb-1">Script Launcher</h1>
-        <p class="text-muted mb-0">Automation tools</p>
+        <p class="text-muted mb-0">Execute approved scripts against selected devices.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <span class="badge text-bg-warning align-self-center" id="executionModeBadge">Mode: Dry-run</span>
+        <button
+          type="button"
+          class="btn btn-outline-warning btn-sm"
+          id="toggleModeBtn"
+          {% if (not launcher_can_toggle_mode) or (not script_execution_enabled) %}disabled{% endif %}
+        >
+          Toggle mode
+        </button>
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="refreshRuntimeBtn">Refresh runtime</button>
       </div>
     </div>
-    <div class="card shadow-sm">
-      <div class="card-body p-4 p-md-5">
-        <div class="d-flex align-items-start gap-3">
-          <i class="bi bi-tools fs-3 text-dark"></i>
-          <div>
-            <h2 class="h5 mb-2">Feature in Development</h2>
-            <p class="mb-2">
-              Script Launcher is currently in development and is not yet available.
-            </p>
-            <p class="text-muted mb-0">
-              Thanks for your patience while we build a safe and reliable automation experience.
-            </p>
+
+    {% if not script_execution_enabled %}
+      <div class="alert alert-warning" role="alert">
+        Script execution is disabled. Enable <code>script_execution_enabled</code> in <code>Config.ini</code> to run scripts.
+      </div>
+    {% endif %}
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+          <h2 class="h5 mb-0">Runtime status</h2>
+          <div class="text-muted small" id="runtimeUpdatedAt">Updated: -</div>
+        </div>
+        <div class="row g-3">
+          <div class="col-12 col-md-6 col-xl-4">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="text-uppercase text-muted small">Execution runtime</div>
+              <div class="d-flex align-items-center gap-2 mt-1">
+                <span class="badge text-bg-secondary" id="dockerStatusBadge">Unknown</span>
+                <span class="small text-muted" id="dockerStatusMessage">Not checked.</span>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-md-6 col-xl-8">
+            <div class="border rounded-3 p-3 bg-light h-100">
+              <div class="d-flex justify-content-between align-items-start">
+                <div>
+                  <div class="text-uppercase text-muted small">Execution state</div>
+                  <div class="fw-semibold" id="executionStateText">Idle</div>
+                  <div class="small text-muted" id="executionStateDetail">No active execution.</div>
+                </div>
+              </div>
+              <div class="progress mt-3" style="height: 0.65rem;">
+                <div
+                  class="progress-bar progress-bar-striped"
+                  id="executionProgressBar"
+                  role="progressbar"
+                  style="width: 0%;"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow="0"
+                ></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="row g-4">
+      <div class="col-12 col-lg-5">
+        <div class="card shadow-sm h-100">
+          <div class="card-body">
+            <h2 class="h5 mb-3">Execution request</h2>
+
+            <div class="mb-3">
+              <label class="form-label" for="scriptSelect">Script</label>
+              <select class="form-select" id="scriptSelect" {% if not script_execution_enabled %}disabled{% endif %}>
+                <option value="">Select a script</option>
+                {% for script in launcher_scripts %}
+                  <option value="{{ script.id }}">
+                    {{ script.name }} (v{{ script.version }}) - {{ (script.review_status or 'draft')|replace('_', ' ')|title }}
+                  </option>
+                {% endfor %}
+              </select>
+              <div class="form-text" id="scriptMetaText">Only enabled scripts approved by an administrator can run.</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="scriptPreviewOutput">Script preview</label>
+              <pre class="border rounded bg-light p-2 launcher-output mb-0" id="scriptPreviewOutput">(select a script to preview commands)</pre>
+            </div>
+
+            <div class="mb-3">
+              <label class="form-label" for="sshUsernameInput">SSH username</label>
+              <input type="text" class="form-control" id="sshUsernameInput" maxlength="64" {% if not script_execution_enabled %}disabled{% endif %}>
+              <div class="form-text">Used for selected devices. Leave blank to use stored per-device usernames.</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="sshPasswordInput">SSH password</label>
+              <input type="password" class="form-control" id="sshPasswordInput" maxlength="128" {% if not script_execution_enabled %}disabled{% endif %}>
+              <div class="form-text">Used for selected devices. Leave blank to use stored encrypted passwords.</div>
+            </div>
+            <div class="mb-3 form-check">
+              <input class="form-check-input" type="checkbox" id="saveSshCredentialsInput" {% if not script_execution_enabled %}disabled{% endif %}>
+              <label class="form-check-label" for="saveSshCredentialsInput">
+                Save provided credentials to selected devices
+              </label>
+            </div>
+
+            <div class="mb-3">
+              <div class="d-flex justify-content-between align-items-center mb-1">
+                <label class="form-label mb-0" for="deviceSearchInput">Devices</label>
+                <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="toggleAllDevicesBtn">Select all</button>
+              </div>
+              <input type="search" class="form-control form-control-sm mb-2" id="deviceSearchInput" placeholder="Search hostname, IP, site">
+              <div class="border rounded p-2 launcher-device-list" id="deviceList">
+                {% for device in launcher_devices %}
+                  <label class="form-check d-flex align-items-start gap-2 py-1 launcher-device-item">
+                    <input
+                      class="form-check-input device-checkbox mt-1"
+                      type="checkbox"
+                      value="{{ device.id }}"
+                      data-search="{{ (device.hostname ~ ' ' ~ device.ip_address ~ ' ' ~ (device.site or '') ~ ' ' ~ (device.status or '') ~ ' ' ~ (device.manufacturer or ''))|lower }}"
+                      {% if not script_execution_enabled %}disabled{% endif %}
+                    >
+                    <span class="small">
+                      <span class="fw-semibold">{{ device.hostname }}</span>
+                      <span class="text-muted">({{ device.ip_address }})</span>
+                      <span class="badge text-bg-light border ms-1">{{ device.manufacturer or 'Unknown vendor' }}</span>
+                      {% if device.site %}
+                        <span class="text-muted d-block">Site: {{ device.site }}</span>
+                      {% endif %}
+                    </span>
+                  </label>
+                {% endfor %}
+              </div>
+              <div class="form-text">Only devices enabled for script execution are shown.</div>
+            </div>
+
+            <div class="mb-3">
+              <label class="form-label" for="sshPortInput">SSH port</label>
+              <input type="number" class="form-control" id="sshPortInput" min="1" max="65535" value="22" {% if not script_execution_enabled %}disabled{% endif %}>
+            </div>
+
+            <div class="d-grid">
+              <button type="button" class="btn btn-primary" id="executeScriptBtn" {% if not script_execution_enabled %}disabled{% endif %}>
+                Execute script
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-7">
+        <div class="card shadow-sm h-100">
+          <div class="card-body d-flex flex-column">
+            <div class="d-flex justify-content-between align-items-start gap-2">
+              <div>
+                <h2 class="h5 mb-1">Execution output</h2>
+                <p class="text-muted small mb-0" id="executionSummary">No execution yet.</p>
+              </div>
+              <span class="badge text-bg-secondary" id="executionResultBadge">Idle</span>
+            </div>
+
+            <div class="mt-3 d-none" id="executionError"></div>
+
+            <div class="mt-3">
+              <div class="small fw-semibold mb-1">Stdout</div>
+              <pre class="border rounded bg-light p-3 mb-3 flex-grow-1 launcher-output" id="executionStdout">(empty)</pre>
+            </div>
+            <div>
+              <div class="small fw-semibold mb-1">Stderr</div>
+              <pre class="border rounded bg-light p-3 mb-0 launcher-output" id="executionStderr">(empty)</pre>
+            </div>
           </div>
         </div>
       </div>
     </div>
   </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const scripts = {{ launcher_scripts|tojson }};
+      const scriptMap = new Map(scripts.map((item) => [String(item.id), item]));
+      const csrfToken = document.getElementById("csrfToken")?.value || "";
+      const statusEndpoint = "{{ url_for('main.script_launcher_status') }}";
+      const executeEndpoint = "{{ url_for('main.script_launcher_execute') }}";
+      const modeEndpoint = "{{ url_for('main.script_launcher_mode') }}";
+      const runtimeState = {{ launcher_runtime_state|tojson }};
+      const scriptExecutionEnabled = {{ "true" if script_execution_enabled else "false" }};
+      const canToggleMode = {{ "true" if launcher_can_toggle_mode else "false" }} && scriptExecutionEnabled;
+
+      const scriptSelect = document.getElementById("scriptSelect");
+      const scriptMetaText = document.getElementById("scriptMetaText");
+      const scriptPreviewOutput = document.getElementById("scriptPreviewOutput");
+      const executeBtn = document.getElementById("executeScriptBtn");
+      const deviceSearchInput = document.getElementById("deviceSearchInput");
+      const toggleAllDevicesBtn = document.getElementById("toggleAllDevicesBtn");
+      const deviceCheckboxes = Array.from(document.querySelectorAll(".device-checkbox"));
+      const sshPortInput = document.getElementById("sshPortInput");
+      const sshUsernameInput = document.getElementById("sshUsernameInput");
+      const sshPasswordInput = document.getElementById("sshPasswordInput");
+      const saveSshCredentialsInput = document.getElementById("saveSshCredentialsInput");
+      const refreshRuntimeBtn = document.getElementById("refreshRuntimeBtn");
+      const executionModeBadge = document.getElementById("executionModeBadge");
+      const toggleModeBtn = document.getElementById("toggleModeBtn");
+
+      const dockerStatusBadge = document.getElementById("dockerStatusBadge");
+      const dockerStatusMessage = document.getElementById("dockerStatusMessage");
+      const executionStateText = document.getElementById("executionStateText");
+      const executionStateDetail = document.getElementById("executionStateDetail");
+      const executionProgressBar = document.getElementById("executionProgressBar");
+      const runtimeUpdatedAt = document.getElementById("runtimeUpdatedAt");
+
+      const executionSummary = document.getElementById("executionSummary");
+      const executionResultBadge = document.getElementById("executionResultBadge");
+      const executionError = document.getElementById("executionError");
+      const executionStdout = document.getElementById("executionStdout");
+      const executionStderr = document.getElementById("executionStderr");
+
+      let selectingAll = false;
+      let currentExecutionId = null;
+
+      const showError = (message) => {
+        executionError.className = "alert alert-danger mt-3";
+        executionError.textContent = message;
+      };
+
+      const clearError = () => {
+        executionError.className = "mt-3 d-none";
+        executionError.textContent = "";
+      };
+
+      const appendExecutionOutput = (streamName, line, executionId = null) => {
+        if (executionId) {
+          if (currentExecutionId && executionId !== currentExecutionId) {
+            return;
+          }
+          if (!currentExecutionId) {
+            currentExecutionId = executionId;
+          }
+        }
+        const target = streamName === "stderr" ? executionStderr : executionStdout;
+        if (target.textContent === "(running)" || target.textContent === "(empty)") {
+          target.textContent = "";
+        }
+        target.textContent = target.textContent ? `${target.textContent}\n${line}` : line;
+        target.scrollTop = target.scrollHeight;
+      };
+
+      const updateScriptMeta = () => {
+        const selected = scriptMap.get(scriptSelect?.value || "");
+        if (!selected) {
+          scriptMetaText.textContent = "Only enabled scripts approved by an administrator can run.";
+          if (scriptPreviewOutput) {
+            scriptPreviewOutput.textContent = "(select a script to preview commands)";
+          }
+          return;
+        }
+        const review = String(selected.review_status || "draft").replaceAll("_", " ");
+        const status = selected.approved_for_execution ? "ready" : "not executable";
+        const wrapperName = String(selected.wrapper_name || "cisco");
+        scriptMetaText.textContent = `Selected ${selected.name} v${selected.version}. Review: ${review}. State: ${status}. Wrapper: ${wrapperName}.`;
+        if (scriptPreviewOutput) {
+          const commands = String(selected.commands_preview || "").trim();
+          scriptPreviewOutput.textContent = commands || "(script has no commands)";
+        }
+      };
+
+      const refreshDeviceSelectionState = () => {
+        deviceCheckboxes.forEach((checkbox) => {
+          const selectable = scriptExecutionEnabled;
+          checkbox.disabled = !selectable;
+          if (!selectable) {
+            checkbox.checked = false;
+          }
+        });
+      };
+
+      const setExecutionResultState = (state, detail = "") => {
+        if (state === "running") {
+          executionResultBadge.className = "badge text-bg-primary";
+          executionResultBadge.textContent = "Running";
+          executionSummary.textContent = detail || "Execution running...";
+          return;
+        }
+        if (state === "success") {
+          executionResultBadge.className = "badge text-bg-success";
+          executionResultBadge.textContent = "Completed";
+          executionSummary.textContent = detail || "Execution completed.";
+          return;
+        }
+        if (state === "failed") {
+          executionResultBadge.className = "badge text-bg-danger";
+          executionResultBadge.textContent = "Failed";
+          executionSummary.textContent = detail || "Execution failed.";
+          return;
+        }
+        executionResultBadge.className = "badge text-bg-secondary";
+        executionResultBadge.textContent = "Idle";
+        executionSummary.textContent = detail || "No execution yet.";
+      };
+
+      const updateRuntimeStatusBar = (state) => {
+        const connected = state?.docker_connected;
+        if (connected === true) {
+          dockerStatusBadge.className = "badge text-bg-success";
+          dockerStatusBadge.textContent = "Connected";
+        } else if (connected === false) {
+          dockerStatusBadge.className = "badge text-bg-danger";
+          dockerStatusBadge.textContent = "Disconnected";
+        } else {
+          dockerStatusBadge.className = "badge text-bg-secondary";
+          dockerStatusBadge.textContent = "Unknown";
+        }
+        dockerStatusMessage.textContent = String(state?.docker_message || "Not checked.");
+
+        const executionMode = String(state?.execution_mode || "dry-run").toLowerCase();
+        const isDryRunMode = executionMode !== "production";
+        if (executionModeBadge) {
+          executionModeBadge.className = `badge align-self-center ${isDryRunMode ? "text-bg-warning" : "text-bg-success"}`;
+          executionModeBadge.textContent = `Mode: ${isDryRunMode ? "Dry-run" : "Production"}`;
+        }
+        if (toggleModeBtn) {
+          toggleModeBtn.className = `btn btn-sm ${isDryRunMode ? "btn-outline-warning" : "btn-outline-success"}`;
+          toggleModeBtn.textContent = isDryRunMode ? "Switch to production" : "Switch to dry-run";
+          toggleModeBtn.disabled = !canToggleMode;
+        }
+
+        const executionState = String(state?.execution_state || "idle");
+        const executionId = state?.execution_id ? ` (${state.execution_id})` : "";
+        if (state?.execution_id) {
+          currentExecutionId = String(state.execution_id);
+        }
+        if (executionState === "running") {
+          executionStateText.textContent = `Running${executionId}`;
+          executionStateDetail.textContent = `Script: ${state?.execution_script_name || "unknown"}`;
+          executionProgressBar.className = "progress-bar progress-bar-striped progress-bar-animated bg-primary";
+          executionProgressBar.style.width = "55%";
+          executionProgressBar.setAttribute("aria-valuenow", "55");
+        } else if (executionState === "completed") {
+          executionStateText.textContent = `Completed${executionId}`;
+          executionStateDetail.textContent = `Script: ${state?.execution_script_name || "unknown"}`;
+          executionProgressBar.className = "progress-bar bg-success";
+          executionProgressBar.style.width = "100%";
+          executionProgressBar.setAttribute("aria-valuenow", "100");
+        } else if (executionState === "failed") {
+          executionStateText.textContent = `Failed${executionId}`;
+          executionStateDetail.textContent = `Script: ${state?.execution_script_name || "unknown"}`;
+          executionProgressBar.className = "progress-bar bg-danger";
+          executionProgressBar.style.width = "100%";
+          executionProgressBar.setAttribute("aria-valuenow", "100");
+        } else {
+          executionStateText.textContent = "Idle";
+          executionStateDetail.textContent = "No active execution.";
+          executionProgressBar.className = "progress-bar";
+          executionProgressBar.style.width = "0%";
+          executionProgressBar.setAttribute("aria-valuenow", "0");
+        }
+
+        runtimeUpdatedAt.textContent = `Updated: ${state?.updated_at || "-"}`;
+      };
+
+      const getSelectedDeviceIds = () =>
+        deviceCheckboxes
+          .filter((item) => item.checked && !item.disabled)
+          .map((item) => Number(item.value))
+          .filter((value) => Number.isInteger(value) && value > 0);
+
+      const setBusy = (busy) => {
+        executeBtn.disabled = busy;
+        executeBtn.textContent = busy ? "Executing..." : "Execute script";
+      };
+
+      const refreshRuntimeStatus = async (refresh = false) => {
+        const url = refresh ? `${statusEndpoint}?refresh=1` : statusEndpoint;
+        const response = await fetch(url, { headers: { Accept: "application/json" } });
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+          throw new Error(data.error || "Failed to load runtime status.");
+        }
+        Object.assign(runtimeState, data.status || {});
+        updateRuntimeStatusBar(runtimeState);
+      };
+
+      const executeScript = async () => {
+        clearError();
+        const selectedScriptId = Number(scriptSelect?.value || 0);
+        if (!selectedScriptId) {
+          showError("Select a script before executing.");
+          return;
+        }
+        const selectedScript = scriptMap.get(String(selectedScriptId));
+        if (!selectedScript || !selectedScript.approved_for_execution) {
+          showError("Selected script is not authorized for execution.");
+          return;
+        }
+        const deviceIds = getSelectedDeviceIds();
+        if (!deviceIds.length) {
+          showError("Select at least one device.");
+          return;
+        }
+        const sshPort = Number(sshPortInput?.value || 22);
+        if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+          showError("SSH port must be between 1 and 65535.");
+          return;
+        }
+        const sshUsername = String(sshUsernameInput?.value || "").trim();
+        const sshPassword = String(sshPasswordInput?.value || "");
+        const saveSshCredentials = Boolean(saveSshCredentialsInput?.checked);
+        if (saveSshCredentials && !sshUsername && !sshPassword) {
+          showError("Provide an SSH username or password before saving credentials.");
+          return;
+        }
+
+        setBusy(true);
+        currentExecutionId = null;
+        setExecutionResultState("running", `Running ${selectedScript.name} against ${deviceIds.length} device(s)...`);
+        executionStdout.textContent = "(running)";
+        executionStderr.textContent = "(running)";
+
+        try {
+          const response = await fetch(executeEndpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRFToken": csrfToken,
+            },
+              body: JSON.stringify({
+                script_id: selectedScriptId,
+                device_ids: deviceIds,
+                ssh_port: sshPort,
+                ssh_username: sshUsername,
+                ssh_password: sshPassword,
+                save_ssh_credentials: saveSshCredentials,
+              }),
+            });
+            const data = await response.json();
+            currentExecutionId = String(data.execution_id || "");
+            const hasLiveStdout = Boolean(
+              String(executionStdout.textContent || "").trim()
+            ) && executionStdout.textContent !== "(running)" && executionStdout.textContent !== "(empty)";
+            const hasLiveStderr = Boolean(
+              String(executionStderr.textContent || "").trim()
+            ) && executionStderr.textContent !== "(running)" && executionStderr.textContent !== "(empty)";
+            if (!hasLiveStdout) {
+              executionStdout.textContent = data.stdout || "(empty)";
+            }
+            if (!hasLiveStderr) {
+              executionStderr.textContent = data.stderr || "(empty)";
+            }
+            if (!response.ok || !data.ok) {
+              setExecutionResultState(
+                "failed",
+                `Execution ${String(data.execution_id || "request")} failed.`
+              );
+              throw new Error(data.error || "Execution failed.");
+            }
+            const credentialNote =
+              Number(data.updated_credentials || 0) > 0
+                ? ` Credentials updated on ${Number(data.updated_credentials)} device(s).`
+                : "";
+            setExecutionResultState(
+              "success",
+              `Execution ${data.execution_id} completed with exit code ${String(data.exit_code ?? "n/a")}.${credentialNote}`
+            );
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Execution failed.";
+            if (executionStdout.textContent === "(running)") {
+              executionStdout.textContent = "(empty)";
+            }
+            if (executionStderr.textContent === "(running)") {
+              executionStderr.textContent = "(empty)";
+            }
+            if (executionResultBadge.textContent !== "Failed") {
+              setExecutionResultState("failed", "Execution failed.");
+            }
+            showError(message);
+          } finally {
+          setBusy(false);
+          try {
+            await refreshRuntimeStatus(false);
+          } catch (_ignored) {
+            // no-op; status errors are shown only on manual refresh.
+          }
+        }
+      };
+
+      const toggleExecutionMode = async () => {
+        if (!canToggleMode) {
+          showError("Administrator access required to change execution mode.");
+          return;
+        }
+        clearError();
+        const isDryRunMode = String(runtimeState?.execution_mode || "dry-run").toLowerCase() !== "production";
+        const targetMode = isDryRunMode ? "production" : "dry-run";
+        if (toggleModeBtn) {
+          toggleModeBtn.disabled = true;
+          toggleModeBtn.textContent = "Updating...";
+        }
+        try {
+          const response = await fetch(modeEndpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRFToken": csrfToken,
+            },
+            body: JSON.stringify({ mode: targetMode }),
+          });
+          const data = await response.json();
+          if (!response.ok || !data.ok) {
+            throw new Error(data.error || "Failed to update execution mode.");
+          }
+          const nextState = data.status || {};
+          Object.assign(runtimeState, nextState);
+          updateRuntimeStatusBar(runtimeState);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Failed to update execution mode.";
+          showError(message);
+        } finally {
+          if (toggleModeBtn) {
+            toggleModeBtn.disabled = !canToggleMode;
+          }
+          updateRuntimeStatusBar(runtimeState);
+        }
+      };
+
+      if (deviceSearchInput) {
+        deviceSearchInput.addEventListener("input", () => {
+          const query = deviceSearchInput.value.trim().toLowerCase();
+          deviceCheckboxes.forEach((input) => {
+            const search = String(input.getAttribute("data-search") || "");
+            const row = input.closest(".launcher-device-item");
+            if (!row) return;
+            row.classList.toggle("d-none", Boolean(query) && !search.includes(query));
+          });
+        });
+      }
+
+      if (toggleAllDevicesBtn) {
+        toggleAllDevicesBtn.addEventListener("click", () => {
+          selectingAll = !selectingAll;
+          deviceCheckboxes.forEach((item) => {
+            if (!item.disabled && !item.closest(".d-none")) {
+              item.checked = selectingAll;
+            }
+          });
+          toggleAllDevicesBtn.textContent = selectingAll ? "Clear visible" : "Select visible";
+        });
+      }
+
+      scriptSelect?.addEventListener("change", updateScriptMeta);
+      executeBtn?.addEventListener("click", executeScript);
+      toggleModeBtn?.addEventListener("click", toggleExecutionMode);
+      refreshRuntimeBtn?.addEventListener("click", async () => {
+        try {
+          await refreshRuntimeStatus(true);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Runtime refresh failed.";
+          showError(message);
+        }
+      });
+
+      updateScriptMeta();
+      refreshDeviceSelectionState();
+      updateRuntimeStatusBar(runtimeState || {});
+      refreshRuntimeStatus(true).catch(() => null);
+
+      if (window.io) {
+        const socket = io();
+        socket.on("script_execution_status", (payload) => {
+          Object.assign(runtimeState, payload || {});
+          updateRuntimeStatusBar(runtimeState);
+        });
+        socket.on("script_execution_output", (payload) => {
+          const streamName = String(payload?.stream || "stdout").toLowerCase();
+          const line = String(payload?.line || "");
+          const executionId = payload?.execution_id ? String(payload.execution_id) : null;
+          if (!line) {
+            return;
+          }
+          appendExecutionOutput(streamName === "stderr" ? "stderr" : "stdout", line, executionId);
+        });
+      }
+    })();
+  </script>
 {% endblock %}

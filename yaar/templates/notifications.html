@@ -35,6 +35,10 @@
               <div class="notification-icon">
                 {% if note.event_type == 'script_comment' %}
                   <i class="bi bi-chat-dots text-primary"></i>
+                {% elif note.event_type == 'script_approval_request' %}
+                  <i class="bi bi-hourglass-split text-info"></i>
+                {% elif note.event_type == 'script_approval_decision' %}
+                  <i class="bi bi-shield-check text-success"></i>
                 {% elif note.event_type == 'script_updated' %}
                   <i class="bi bi-pencil-square text-warning"></i>
                 {% else %}
@@ -48,6 +52,18 @@
                       <div class="fw-semibold">{{ doc_label }} comment</div>
                       <div class="small text-muted">
                         {{ payload.script_name or doc_label }}{% if payload.line %} line {{ payload.line }}{% endif %}: {{ payload.message or '' }}
+                      </div>
+                    {% elif note.event_type == 'script_approval_request' %}
+                      <div class="fw-semibold">{{ doc_label }} approval requested</div>
+                      <div class="small text-muted">
+                        {{ payload.requester or 'User' }} requested approval for {{ payload.script_name or doc_label }}.
+                        {% if payload.message %}<span class="ms-1">{{ payload.message }}</span>{% endif %}
+                      </div>
+                    {% elif note.event_type == 'script_approval_decision' %}
+                      <div class="fw-semibold">{{ doc_label }} approval {{ (payload.decision or 'updated')|replace('_', ' ') }}</div>
+                      <div class="small text-muted">
+                        {{ payload.script_name or doc_label }} reviewed by {{ payload.reviewer or 'administrator' }}.
+                        {% if payload.message %}<span class="ms-1">{{ payload.message }}</span>{% endif %}
                       </div>
                     {% elif note.event_type == 'script_updated' %}
                       <div class="fw-semibold">{{ doc_label }} updated</div>

@@ -96,6 +96,37 @@ python .\run.py
 python .\poller.py
 ```
 
+## Script execution sandbox defaults
+Script execution remains gated and disabled by default:
+
+```ini
+[app]
+script_execution_enabled = false
+script_sandbox_runtime = docker
+script_sandbox_dry_run = true
+script_sandbox_require_host_key_approval = false
+```
+
+When enabled for development, the launcher API uses a containerized sandbox preflight path.
+Keep `script_sandbox_dry_run = true` until command policy and approval workflow controls are implemented.
+The Script Launcher executes approved scripts against selected devices and stores execution history (`/history`) including stdout/stderr.
+Administrators can switch execution mode directly on the Script Launcher page using the runtime mode toggle (`Dry-run` / `Production`).
+
+## SSH host key approvals (optional gate)
+If you enable `script_sandbox_require_host_key_approval = true`, script execution is blocked until each target `host:port` has an approved key.
+
+1. Sign in as an administrator.
+2. Open `Settings` -> `Security` -> `SSH Host Key Approvals`.
+3. Enroll the device host key using the same host/IP and SSH port used by the launcher.
+4. Approve the enrolled key in the table.
+5. Re-run the script launch.
+
+Collect a key from PowerShell (if `ssh-keyscan` is available):
+```powershell
+ssh-keyscan -p 22 <device-ip> 2>$null | Select-Object -First 1
+```
+Paste the full line (for example `ssh-ed25519 AAAA...`) into the `Public key` field.
+
 ## Troubleshooting
 - SNMP decrypt warnings: ensure `YAAR_MASTER_KEY` or `community_key` is set.
 - Real-time UI not updating: run `.\docker_management.ps1 --check` and confirm Redis container is running and port mapping exists.

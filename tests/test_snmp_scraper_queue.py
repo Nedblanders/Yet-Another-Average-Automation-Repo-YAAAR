@@ -75,6 +75,8 @@ class SnmpScraperQueueTests(unittest.TestCase):
         cls.app.config["DB_WRITE_RETRY_DELAY_SECONDS"] = 0
         cls.app.config["PING_POLL_INTERVAL_SECONDS"] = 3
         cls.app.config["SNMP_SCRAPE_INTERVAL"] = 30
+        cls.app.config["POLLER_RUNNING_JOB_STALE_SECONDS"] = 600
+        cls.app.config["POLLER_STALE_RECOVERY_INTERVAL_SECONDS"] = 30
         db.init_app(cls.app)
         with cls.app.app_context():
             db.create_all()
@@ -110,6 +112,7 @@ class SnmpScraperQueueTests(unittest.TestCase):
         snmp_scraper._last_cleanup_window_start = None
         snmp_scraper._last_maintenance_skip_log_key = None
         snmp_scraper._last_runner_heartbeat_at = None
+        snmp_scraper._last_running_job_recovery_at = None
         previous_executor = None
         with snmp_scraper._executor_lock:
             previous_executor = snmp_scraper._executor
@@ -135,13 +138,14 @@ class SnmpScraperQueueTests(unittest.TestCase):
         *,
         device_id: int,
         task_key: str,
+        task_name: str | None = None,
         status: str = "queued",
         scheduled_for: datetime | None = None,
     ) -> PollJob:
         job = PollJob(
             device_id=device_id,
             task_key=task_key,
-            task_name=task_key,
+            task_name=task_name or task_key,
             status=status,
             scheduled_for=scheduled_for or datetime.utcnow(),
             started_at=datetime.utcnow() if status == "running" else None,

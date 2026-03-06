@@ -331,6 +331,16 @@ class DeviceForm(FlaskForm):
         validators=[Optional(), Length(max=128)],
         render_kw={"autocomplete": "new-password"},
     )
+    script_execution_enabled = BooleanField("Allow script execution on this device")
+    ssh_username = StringField(
+        "SSH username",
+        validators=[Optional(), Length(max=64)],
+    )
+    ssh_password = PasswordField(
+        "SSH password",
+        validators=[Optional(), Length(max=128)],
+        render_kw={"autocomplete": "new-password"},
+    )
     site_id = SelectField(
         "Site",
         coerce=int,

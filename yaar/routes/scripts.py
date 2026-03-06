@@ -28,9 +28,52 @@ _SECTION_PLACEHOLDER_LINE_RE = re.compile(
 _MAX_LINKED_SECTION_DEPTH = 12
 
 
+def _empty_approval_state() -> dict[str, object]:
+    """Return default approval metadata for script comments payloads."""
+    return {
+        "state": "draft",
+        "requested_at": None,
+        "requested_by_id": None,
+        "requested_reviewer_id": None,
+        "request_message": None,
+        "reviewed_at": None,
+        "reviewed_by_id": None,
+        "review_message": None,
+    }
+
+
+def _normalize_approval_state(raw: object) -> dict[str, object]:
+    """Normalize approval metadata shape from script comments JSON."""
+    base = _empty_approval_state()
+    if not isinstance(raw, dict):
+        return base
+    normalized = dict(base)
+    state = str(raw.get("state") or "draft").strip().lower()
+    if state not in {"draft", "pending", "approved", "rejected"}:
+        state = "draft"
+    normalized["state"] = state
+    normalized["requested_at"] = raw.get("requested_at")
+    normalized["requested_by_id"] = raw.get("requested_by_id")
+    normalized["requested_reviewer_id"] = raw.get("requested_reviewer_id")
+    normalized["request_message"] = raw.get("request_message")
+    normalized["reviewed_at"] = raw.get("reviewed_at")
+    normalized["reviewed_by_id"] = raw.get("reviewed_by_id")
+    normalized["review_message"] = raw.get("review_message")
+    return normalized
+
+
 def _require_admin_json() -> ResponseReturnValue | None:
     """Return an admin-required denial response for JSON API requests."""
     return require_admin(response_mode="json")
+
+
+def _require_script_editor_json(script: Script) -> ResponseReturnValue | None:
+    """Require script owner or admin for mutable script operations."""
+    if current_user.is_authenticated and (
+        current_user.is_admin or script.creator_id == current_user.id
+    ):
+        return None
+    return jsonify({"ok": False, "error": "You do not have permission to edit this script."}), 403
 
 
 def _script_summary(script: Script) -> dict[str, object]:
@@ -40,6 +83,8 @@ def _script_summary(script: Script) -> dict[str, object]:
         if creator_user
         else None
     )
+    comments = _normalize_comments(script.comments)
+    approval = _approval_payload(script, comments)
     return {
         "id": script.id,
         "name": script.name,
@@ -65,6 +110,7 @@ def _script_summary(script: Script) -> dict[str, object]:
         if script.last_modified_by
         else None,
         "last_modified_by_id": script.last_modified_by_id,
+        "approval": approval,
     }
 
 
@@ -81,11 +127,13 @@ def _script_detail(script: Script) -> dict[str, object]:
             }
         )
     comments = _normalize_comments(script.comments)
+    approval = _approval_payload(script, comments)
     return {
         **_script_summary(script),
         "commands": script.commands,
         "comments": _serialize_comments(comments),
         "dynamic_values": comments.get("dynamic_values", []),
+        "approval": approval,
         "created_at": script.created_at.isoformat() if script.created_at else None,
         "reviewed_at": script.reviewed_at.isoformat() if script.reviewed_at else None,
         "reviewed_by": script.reviewed_by.username if script.reviewed_by else None,
@@ -96,7 +144,7 @@ def _script_detail(script: Script) -> dict[str, object]:
 
 def _normalize_comments(raw: object) -> dict[str, object]:
     if not isinstance(raw, dict):
-        return {"items": [], "dynamic_values": []}
+        return {"items": [], "dynamic_values": [], "approval": _empty_approval_state()}
     items = raw.get("items")
     if not isinstance(items, list):
         items = []
@@ -107,7 +155,8 @@ def _normalize_comments(raw: object) -> dict[str, object]:
         dynamic_values = []
     else:
         dynamic_values = deepcopy(dynamic_values)
-    return {"items": items, "dynamic_values": dynamic_values}
+    approval = _normalize_approval_state(raw.get("approval"))
+    return {"items": items, "dynamic_values": dynamic_values, "approval": approval}
 
 
 def _normalize_dynamic_values(raw: object) -> list[dict[str, str]]:
@@ -143,6 +192,42 @@ def _serialize_comments(comments: dict[str, object]) -> dict[str, object]:
     return {
         "items": items,
         "dynamic_values": comments.get("dynamic_values", []),
+        "approval": comments.get("approval", _empty_approval_state()),
+    }
+
+
+def _approval_payload(
+    script: Script,
+    comments: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Build approval payload for script APIs from comments + review fields."""
+    normalized_comments = comments or _normalize_comments(script.comments)
+    approval = _normalize_approval_state(normalized_comments.get("approval"))
+    reviewer_id = approval.get("requested_reviewer_id")
+    reviewer_name = None
+    if isinstance(reviewer_id, int):
+        reviewer = User.query.get(reviewer_id)
+        if reviewer:
+            reviewer_name = reviewer.username
+    requested_by_id = approval.get("requested_by_id")
+    requested_by_name = None
+    if isinstance(requested_by_id, int):
+        requester = User.query.get(requested_by_id)
+        if requester:
+            requested_by_name = requester.username
+    reviewed_by_name = script.reviewed_by.username if script.reviewed_by else None
+    return {
+        "state": approval.get("state"),
+        "requested_at": approval.get("requested_at"),
+        "requested_by_id": requested_by_id,
+        "requested_by": requested_by_name,
+        "requested_reviewer_id": reviewer_id,
+        "requested_reviewer": reviewer_name,
+        "request_message": approval.get("request_message"),
+        "reviewed_at": approval.get("reviewed_at") or (script.reviewed_at.isoformat() if script.reviewed_at else None),
+        "reviewed_by_id": approval.get("reviewed_by_id") or script.reviewed_by_id,
+        "reviewed_by": reviewed_by_name,
+        "review_message": approval.get("review_message"),
     }
 
 
@@ -561,7 +646,7 @@ def script_manager():
     return render_template(
         "script_manager.html",
         scripts=summaries,
-        can_manage=current_user.is_authenticated and current_user.is_admin,
+        can_manage=current_user.is_authenticated,
     )
 
 
@@ -605,7 +690,8 @@ def script_generator():
 def script_workspace():
     return render_template(
         "script_workspace.html",
-        can_manage=current_user.is_authenticated and current_user.is_admin,
+        can_manage=current_user.is_authenticated,
+        is_admin=current_user.is_authenticated and current_user.is_admin,
         script_statuses=_SCRIPT_STATUS_OPTIONS,
         review_statuses=_SCRIPT_REVIEW_OPTIONS,
     )
@@ -613,9 +699,6 @@ def script_workspace():
 
 @bp.route("/script_manager/api/scripts", methods=["POST"])
 def create_script():
-    redirect_response = _require_admin_json()
-    if redirect_response:
-        return redirect_response
     payload = request.get_json(silent=True) or {}
     name = (payload.get("name") or "").strip()
     commands = (payload.get("commands") or "").strip()
@@ -627,16 +710,29 @@ def create_script():
         return jsonify({"ok": False, "error": "Script name already exists."}), 400
 
     dynamic_values = _normalize_dynamic_values(payload.get("dynamic_values"))
+    initial_review_status = "approved" if current_user.is_admin and str(payload.get("review_status") or "").strip().lower() == "approved" else "draft"
+    approval_state = _empty_approval_state()
+    if initial_review_status == "approved":
+        approval_state.update(
+            {
+                "state": "approved",
+                "reviewed_at": datetime.utcnow().isoformat(),
+                "reviewed_by_id": current_user.id,
+                "review_message": "Directly approved by administrator.",
+            }
+        )
     script = Script(
         name=name,
         description=(payload.get("description") or "").strip() or None,
         category=(payload.get("category") or "").strip() or None,
         status=(payload.get("status") or "enabled").strip().lower(),
-        review_status=(payload.get("review_status") or "draft").strip().lower(),
+        review_status=initial_review_status,
         commands=commands,
         creator_id=current_user.id,
         last_modified_by_id=current_user.id,
-        comments={"items": [], "dynamic_values": dynamic_values},
+        reviewed_at=datetime.utcnow() if initial_review_status == "approved" else None,
+        reviewed_by_id=current_user.id if initial_review_status == "approved" else None,
+        comments={"items": [], "dynamic_values": dynamic_values, "approval": approval_state},
     )
     db.session.add(script)
     db.session.flush()
@@ -661,14 +757,240 @@ def get_script(script_id: int):
     return jsonify({"ok": True, "script": _script_detail(script)})
 
 
-@bp.route("/script_manager/api/scripts/<int:script_id>", methods=["POST"])
-def update_script(script_id: int):
-    redirect_response = _require_admin_json()
-    if redirect_response:
-        return redirect_response
+@bp.route("/script_manager/api/approvers", methods=["GET"])
+def list_script_approvers():
+    query_text = (request.args.get("q") or "").strip().lower()
+    users = User.query.filter_by(is_admin=True).order_by(User.username.asc()).all()
+    payload: list[dict[str, object]] = []
+    for user in users:
+        search_haystack = " ".join(
+            [
+                str(user.username or ""),
+                str(user.email or ""),
+                str(user.first_name or ""),
+                str(user.last_name or ""),
+            ]
+        ).lower()
+        if query_text and query_text not in search_haystack:
+            continue
+        payload.append(
+            {
+                "id": user.id,
+                "username": user.username,
+                "email": user.email,
+                "display_name": (
+                    f"{(user.first_name or '').strip()} {(user.last_name or '').strip()}".strip()
+                    or user.username
+                ),
+            }
+        )
+    return jsonify({"ok": True, "approvers": payload[:25]})
+
+
+@bp.route("/script_manager/api/scripts/<int:script_id>/request_approval", methods=["POST"])
+def request_script_approval(script_id: int):
     script = Script.query.get_or_404(script_id)
     if _get_doc_type(script) == "config":
         return jsonify({"ok": False, "error": "Script not found."}), 404
+    denial_response = _require_script_editor_json(script)
+    if denial_response:
+        return denial_response
+    payload = request.get_json(silent=True) or {}
+    comments = _normalize_comments(script.comments)
+    approval = _normalize_approval_state(comments.get("approval"))
+    request_message = str(payload.get("message") or "").strip() or None
+
+    direct_approve = bool(payload.get("direct_approve"))
+    reviewer_id_raw = payload.get("reviewer_id")
+    reviewer: User | None = None
+    if reviewer_id_raw is not None:
+        try:
+            reviewer_id = int(reviewer_id_raw)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "reviewer_id must be an integer."}), 400
+        reviewer = User.query.filter_by(id=reviewer_id, is_admin=True).first()
+        if not reviewer:
+            return jsonify({"ok": False, "error": "Selected reviewer is not an administrator."}), 400
+
+    now = datetime.utcnow()
+    if direct_approve:
+        if not current_user.is_admin:
+            return jsonify({"ok": False, "error": "Only administrators can directly approve scripts."}), 403
+        script.review_status = "approved"
+        script.reviewed_at = now
+        script.reviewed_by_id = current_user.id
+        approval.update(
+            {
+                "state": "approved",
+                "requested_at": now.isoformat(),
+                "requested_by_id": current_user.id,
+                "requested_reviewer_id": current_user.id,
+                "request_message": request_message,
+                "reviewed_at": now.isoformat(),
+                "reviewed_by_id": current_user.id,
+                "review_message": request_message or "Directly approved by administrator.",
+            }
+        )
+        comments["approval"] = approval
+        script.comments = comments
+        script.last_modified_by_id = current_user.id
+        script.updated_at = now
+        db.session.add(script)
+        if script.creator_id and script.creator_id != current_user.id:
+            _create_notification(
+                script.creator_id,
+                "script_approval_decision",
+                script,
+                {
+                    "script_name": script.name,
+                    "decision": "approved",
+                    "reviewer": current_user.username,
+                    "message": approval.get("review_message"),
+                    "doc_type": "script",
+                },
+            )
+        db.session.commit()
+        record_audit_event(
+            actor_id=current_user.id,
+            event_type="script_approval_direct",
+            entity_type="script",
+            entity_id=script.id,
+            details={"decision": "approved"},
+            ip_address=get_client_ip(),
+        )
+        return jsonify({"ok": True, "script": _script_summary(script)})
+
+    if not reviewer:
+        return jsonify({"ok": False, "error": "Select an administrator reviewer."}), 400
+
+    script.review_status = "in_review"
+    script.reviewed_at = None
+    script.reviewed_by_id = None
+    approval.update(
+        {
+            "state": "pending",
+            "requested_at": now.isoformat(),
+            "requested_by_id": current_user.id,
+            "requested_reviewer_id": reviewer.id,
+            "request_message": request_message,
+            "reviewed_at": None,
+            "reviewed_by_id": None,
+            "review_message": None,
+        }
+    )
+    comments["approval"] = approval
+    script.comments = comments
+    script.last_modified_by_id = current_user.id
+    script.updated_at = now
+    db.session.add(script)
+    _create_notification(
+        reviewer.id,
+        "script_approval_request",
+        script,
+        {
+            "script_name": script.name,
+            "requester": current_user.username,
+            "requester_id": current_user.id,
+            "reviewer": reviewer.username,
+            "message": request_message,
+            "doc_type": "script",
+        },
+    )
+    db.session.commit()
+    record_audit_event(
+        actor_id=current_user.id,
+        event_type="script_approval_requested",
+        entity_type="script",
+        entity_id=script.id,
+        details={"reviewer_id": reviewer.id},
+        ip_address=get_client_ip(),
+    )
+    return jsonify({"ok": True, "script": _script_summary(script)})
+
+
+@bp.route("/script_manager/api/scripts/<int:script_id>/approval_decision", methods=["POST"])
+def decide_script_approval(script_id: int):
+    if not current_user.is_admin:
+        return jsonify({"ok": False, "error": "Administrator approval required."}), 403
+    script = Script.query.get_or_404(script_id)
+    if _get_doc_type(script) == "config":
+        return jsonify({"ok": False, "error": "Script not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in {"approve", "reject"}:
+        return jsonify({"ok": False, "error": "action must be 'approve' or 'reject'."}), 400
+    review_message = str(payload.get("message") or "").strip() or None
+
+    comments = _normalize_comments(script.comments)
+    approval = _normalize_approval_state(comments.get("approval"))
+    now = datetime.utcnow()
+    if action == "approve":
+        script.review_status = "approved"
+        script.reviewed_at = now
+        script.reviewed_by_id = current_user.id
+        approval_state = "approved"
+    else:
+        script.review_status = "draft"
+        script.reviewed_at = None
+        script.reviewed_by_id = None
+        approval_state = "rejected"
+
+    approval.update(
+        {
+            "state": approval_state,
+            "reviewed_at": now.isoformat(),
+            "reviewed_by_id": current_user.id,
+            "review_message": review_message,
+        }
+    )
+    comments["approval"] = approval
+    script.comments = comments
+    script.last_modified_by_id = current_user.id
+    script.updated_at = now
+    db.session.add(script)
+
+    recipient_ids: set[int] = set()
+    if isinstance(script.creator_id, int):
+        recipient_ids.add(script.creator_id)
+    requested_by_id = approval.get("requested_by_id")
+    if isinstance(requested_by_id, int):
+        recipient_ids.add(requested_by_id)
+    for recipient_id in recipient_ids:
+        if recipient_id == current_user.id:
+            continue
+        _create_notification(
+            recipient_id,
+            "script_approval_decision",
+            script,
+            {
+                "script_name": script.name,
+                "decision": approval_state,
+                "reviewer": current_user.username,
+                "message": review_message,
+                "doc_type": "script",
+            },
+        )
+
+    db.session.commit()
+    record_audit_event(
+        actor_id=current_user.id,
+        event_type="script_approval_decision",
+        entity_type="script",
+        entity_id=script.id,
+        details={"decision": approval_state},
+        ip_address=get_client_ip(),
+    )
+    return jsonify({"ok": True, "script": _script_summary(script)})
+
+
+@bp.route("/script_manager/api/scripts/<int:script_id>", methods=["POST"])
+def update_script(script_id: int):
+    script = Script.query.get_or_404(script_id)
+    if _get_doc_type(script) == "config":
+        return jsonify({"ok": False, "error": "Script not found."}), 404
+    denial_response = _require_script_editor_json(script)
+    if denial_response:
+        return denial_response
     payload = request.get_json(silent=True) or {}
 
     name = (payload.get("name") or "").strip()
@@ -695,12 +1017,6 @@ def update_script(script_id: int):
     )
     status = (payload.get("status") or script.status or "").strip().lower()
     _record_change("status", script.status, status)
-    review_status = (
-        (payload.get("review_status") or script.review_status or "")
-        .strip()
-        .lower()
-    )
-    _record_change("review_status", script.review_status, review_status)
     commands = payload.get("commands")
     if commands is None:
         commands = script.commands
@@ -714,7 +1030,6 @@ def update_script(script_id: int):
     script.description = (payload.get("description") or "").strip() or None
     script.category = (payload.get("category") or "").strip() or None
     script.status = status or None
-    script.review_status = review_status or "draft"
     script.commands = commands
     script.last_modified_by_id = current_user.id
     script.updated_at = datetime.utcnow()
@@ -724,14 +1039,30 @@ def update_script(script_id: int):
         comments = _normalize_comments(script.comments)
         comments["dynamic_values"] = _normalize_dynamic_values(dynamic_values)
         script.comments = comments
+    comments = _normalize_comments(script.comments)
 
-    if "review_status" in changes:
-        if script.review_status == "approved":
-            script.reviewed_at = datetime.utcnow()
-            script.reviewed_by_id = current_user.id
-        elif script.review_status == "draft":
-            script.reviewed_at = None
-            script.reviewed_by_id = None
+    approval = _normalize_approval_state(comments.get("approval"))
+    has_substantive_change = any(
+        key in changes for key in ("name", "description", "category", "status", "commands")
+    ) or dynamic_values is not None
+    if has_substantive_change:
+        script.review_status = "draft"
+        script.reviewed_at = None
+        script.reviewed_by_id = None
+        approval.update(
+            {
+                "state": "draft",
+                "requested_at": None,
+                "requested_by_id": None,
+                "requested_reviewer_id": None,
+                "request_message": None,
+                "reviewed_at": None,
+                "reviewed_by_id": None,
+                "review_message": None,
+            }
+        )
+        comments["approval"] = approval
+        script.comments = comments
 
     script.version = (script.version or 0) + 1
     _create_version_snapshot(script, current_user.id)
@@ -751,12 +1082,12 @@ def update_script(script_id: int):
 
 @bp.route("/script_manager/api/scripts/<int:script_id>/delete", methods=["POST"])
 def delete_script(script_id: int):
-    redirect_response = _require_admin_json()
-    if redirect_response:
-        return redirect_response
     script = Script.query.get_or_404(script_id)
     if _get_doc_type(script) == "config":
         return jsonify({"ok": False, "error": "Script not found."}), 404
+    denial_response = _require_script_editor_json(script)
+    if denial_response:
+        return denial_response
     db.session.delete(script)
     db.session.commit()
     record_audit_event(

@@ -246,6 +246,9 @@ def _ensure_sqlite_schema() -> None:
     ensure_column("devices", "system_uptime_ticks", "BIGINT")
     ensure_column("devices", "system_uptime_display", "VARCHAR(64)")
     ensure_column("devices", "device_type", "VARCHAR(32)")
+    ensure_column("devices", "script_execution_enabled", "BOOLEAN")
+    ensure_column("devices", "ssh_username", "VARCHAR(64)")
+    ensure_column("devices", "ssh_password_secret_id", "INTEGER")
     ensure_column("devices", "enrollment_source", "VARCHAR(16)")
     ensure_column("devices", "enrollment_completed", "BOOLEAN")
     ensure_column("scripts", "category", "VARCHAR(64)")
@@ -279,6 +282,12 @@ def _ensure_sqlite_schema() -> None:
         text(
             "UPDATE devices SET enrollment_completed = 1 "
             "WHERE enrollment_completed IS NULL"
+        )
+    )
+    db.session.execute(
+        text(
+            "UPDATE devices SET script_execution_enabled = 0 "
+            "WHERE script_execution_enabled IS NULL"
         )
     )
     db.session.execute(
