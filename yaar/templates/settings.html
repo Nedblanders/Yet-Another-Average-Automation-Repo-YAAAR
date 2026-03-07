@@ -14,11 +14,34 @@
   .settings-subsection + .settings-subsection {
     margin-top: 0.75rem;
   }
+
+  .settings-server-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    box-shadow: none;
+  }
+
+  .settings-server-card .card-header {
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+  }
+
+  .settings-server-status .status-pill {
+    cursor: default;
+  }
 </style>
 {% endblock %}
 
 {% block main %}
-<div class="container" id="settingsPage" data-poller-status-url="{{ url_for('main.settings_poller_status') }}">
+{% set status_order = ['Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'] %}
+{% set status_meta = {
+  'Online': {'icon': 'bi-check-circle-fill', 'class': 'status-online'},
+  'Warning': {'icon': 'bi-exclamation-triangle-fill', 'class': 'status-warning'},
+  'Offline': {'icon': 'bi-x-circle-fill', 'class': 'status-offline'},
+  'Maintenance': {'icon': 'bi-tools', 'class': 'status-maintenance'},
+  'Unknown': {'icon': 'bi-question-circle-fill', 'class': 'status-unknown'},
+} %}
+<div class="container" id="settingsPage" data-poller-status-url="{{ url_for('main.settings_poller_status') }}" data-dashboard-url="{{ url_for('main.dashboard_data') }}">
   <div class="mb-4">
     <h1 class="mb-1">Settings</h1>
     <p class="text-muted mb-0">Sectioned administration for pollers, accounts, logging, and database operations.</p>
@@ -88,6 +111,202 @@
           </form>
         </div>
       </details>
+    </div>
+  </section>
+
+  <section id="server-view" class="card shadow-sm settings-group">
+    <div class="card-header bg-light d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+      <h2 class="h5 mb-0">Realtime Server View</h2>
+      <div class="small text-muted">Last updated: <span id="settings-dashboard-updated">{{ dashboard.system_metrics.captured_at }}</span></div>
+    </div>
+    <div class="card-body">
+      <p class="small text-muted mb-3">Live snapshot of pollers, device health, and server resources.</p>
+
+      <div id="settings-snmp-alert-banner" class="mb-3">
+        {% if dashboard.snmp_alert %}
+          <div class="alert alert-{{ dashboard.snmp_alert }} py-2 mb-0 text-center">
+            SNMP storage usage is {{ dashboard.snmp_percent|round(1) }}% ({{ dashboard.snmp_total }}/{{ dashboard.snmp_max_records }} records).
+          </div>
+        {% endif %}
+      </div>
+
+      <div class="row g-3">
+        <div class="col-12 col-xl-3">
+          <div class="card h-100 settings-server-card">
+            <div class="card-header">
+              <h3 class="h6 mb-0">Fleet Summary</h3>
+            </div>
+            <div class="card-body small">
+              <div class="dashboard-metric-list">
+                <div class="dashboard-metric">
+                  <div class="text-muted small">Devices</div>
+                  <div class="fw-semibold" id="settings-metric-device-count">{{ dashboard.device_count }}</div>
+                </div>
+                <div class="dashboard-metric">
+                  <div class="text-muted small">Sites</div>
+                  <div class="fw-semibold" id="settings-metric-site-count">{{ dashboard.site_count }}</div>
+                </div>
+                <div class="dashboard-metric">
+                  <div class="text-muted small">SNMP samples</div>
+                  <div class="fw-semibold" id="settings-metric-snmp-samples">{{ dashboard.snmp_sample_count }}</div>
+                </div>
+                <div class="dashboard-metric">
+                  <div class="text-muted small">SNMP walks</div>
+                  <div class="fw-semibold" id="settings-metric-snmp-walks">{{ dashboard.snmp_walk_count }}</div>
+                </div>
+                <div class="dashboard-metric">
+                  <div class="text-muted small">SNMP storage</div>
+                  {% if dashboard.snmp_max_records > 0 %}
+                    <div class="fw-semibold" id="settings-metric-snmp-storage">{{ dashboard.snmp_total }} / {{ dashboard.snmp_max_records }}</div>
+                    <div class="small text-muted" id="settings-metric-snmp-storage-sub">{{ dashboard.snmp_remaining }} records remaining</div>
+                  {% else %}
+                    <div class="fw-semibold" id="settings-metric-snmp-storage">Unlimited</div>
+                    <div class="small text-muted" id="settings-metric-snmp-storage-sub">{{ dashboard.snmp_total }} records stored</div>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-12 col-xl-3">
+          <div class="card h-100 settings-server-card">
+            <div class="card-header">
+              <h3 class="h6 mb-0">Server Resources</h3>
+            </div>
+            <div class="card-body small">
+              <div class="text-muted small mb-2">Snapshot <span id="settings-metric-system-captured-at">{{ dashboard.system_metrics.captured_at }}</span></div>
+              <div class="d-flex flex-column gap-3">
+                <div>
+                  <div class="text-muted small">Hostname</div>
+                  <div class="fw-semibold" id="settings-metric-system-hostname">{{ dashboard.system_metrics.hostname }}</div>
+                </div>
+                <div>
+                  <div class="text-muted small">Platform</div>
+                  <div class="fw-semibold" id="settings-metric-system-platform">{{ dashboard.system_metrics.platform }}</div>
+                </div>
+                <div>
+                  <div class="text-muted small">CPU</div>
+                  <div class="fw-semibold" id="settings-metric-system-cpu">
+                    {% if dashboard.system_metrics.cpu_percent is not none %}
+                      {{ dashboard.system_metrics.cpu_percent|round(1) }}% ({{ dashboard.system_metrics.cpu_count }} cores)
+                    {% else %}
+                      {{ dashboard.system_metrics.cpu_count }} cores
+                    {% endif %}
+                  </div>
+                  <div class="small text-muted" id="settings-metric-system-load">
+                    {% if dashboard.system_metrics.load_avg %}
+                      Load avg: {{ dashboard.system_metrics.load_avg[0]|round(2) }}, {{ dashboard.system_metrics.load_avg[1]|round(2) }}, {{ dashboard.system_metrics.load_avg[2]|round(2) }}
+                    {% endif %}
+                  </div>
+                </div>
+                <div>
+                  <div class="text-muted small">Memory</div>
+                  <div class="fw-semibold" id="settings-metric-system-memory">
+                    {% if dashboard.system_metrics.mem_total %}
+                      {{ (dashboard.system_metrics.mem_available / 1024 / 1024 / 1024)|round(1) }} GB free / {{ (dashboard.system_metrics.mem_total / 1024 / 1024 / 1024)|round(1) }} GB
+                    {% else %}
+                      N/A
+                    {% endif %}
+                  </div>
+                  <div class="small text-muted" id="settings-metric-system-memory-sub">
+                    {% if dashboard.system_metrics.mem_used_pct is not none %}
+                      {{ dashboard.system_metrics.mem_used_pct|round(1) }}% used
+                    {% endif %}
+                  </div>
+                </div>
+                <div>
+                  <div class="text-muted small">Uptime</div>
+                  <div class="fw-semibold" id="settings-metric-system-uptime">{{ dashboard.system_metrics.uptime or 'N/A' }}</div>
+                </div>
+                <div>
+                  <div class="text-muted small">Python</div>
+                  <div class="fw-semibold" id="settings-metric-system-python">{{ dashboard.system_metrics.python_version }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-12 col-xl-3">
+          <div class="card h-100 settings-server-card">
+            <div class="card-header">
+              <h3 class="h6 mb-0">Scraper Status</h3>
+            </div>
+            <div class="card-body small">
+              <div class="d-flex flex-column gap-3">
+                <div>
+                  <div class="text-muted small">Devices monitored</div>
+                  <div class="fw-semibold" id="settings-metric-scraper-monitored">{{ dashboard.device_count }} total ({{ dashboard.snmp_device_count }} SNMP)</div>
+                </div>
+                <div>
+                  <div class="text-muted small">Poller loops</div>
+                  <div class="fw-semibold" id="settings-metric-scraper-loops">
+                    Ping: {{ "Running" if dashboard.scraper_status.ping_loop_running else "Stopped" }} |
+                    SNMP: {{ "Running" if dashboard.scraper_status.snmp_loop_running else "Stopped" }}
+                  </div>
+                </div>
+                <div>
+                  <div class="text-muted small">Active poll tasks</div>
+                  <div class="fw-semibold" id="settings-metric-scraper-active">{{ dashboard.scraper_status.active_tasks }}</div>
+                  <div class="small text-muted" id="settings-metric-scraper-active-detail">Ping: {{ dashboard.scraper_status.ping_active_tasks }}, SNMP: {{ dashboard.scraper_status.snmp_active_tasks }}</div>
+                </div>
+                <div>
+                  <div class="text-muted small">Queue status</div>
+                  <div class="fw-semibold" id="settings-metric-scraper-queued">{{ dashboard.scraper_status.queued_jobs if dashboard.scraper_status.queued_jobs is not none else "N/A" }}</div>
+                  <div class="small text-muted" id="settings-metric-scraper-queued-detail">Running: {{ dashboard.scraper_status.running_jobs if dashboard.scraper_status.running_jobs is not none else "N/A" }}</div>
+                </div>
+                <div>
+                  <div class="text-muted small">Worker pool max</div>
+                  <div class="fw-semibold" id="settings-metric-scraper-worker">{{ dashboard.scraper_status.worker_max if dashboard.scraper_status.worker_max is not none else "Auto" }}</div>
+                </div>
+                <div>
+                  <div class="text-muted small">Runtime threads</div>
+                  <div class="fw-semibold" id="settings-metric-scraper-threads">{{ dashboard.scraper_status.runtime_threads }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-12 col-xl-3">
+          <div class="card h-100 settings-server-card">
+            <div class="card-header">
+              <h3 class="h6 mb-0">Device Health</h3>
+            </div>
+            <div class="card-body small">
+              <div class="d-flex flex-column gap-3">
+                <div>
+                  <div class="text-muted small">Average ping</div>
+                  <div class="fw-semibold" id="settings-metric-avg-ping">
+                    {% if dashboard.avg_ping_ms is not none %}
+                      {{ dashboard.avg_ping_ms|round(1) }} ms
+                    {% else %}
+                      N/A
+                    {% endif %}
+                  </div>
+                  <div class="small text-muted" id="settings-metric-avg-ping-samples">Based on {{ dashboard.ping_sample_count }} samples</div>
+                </div>
+                <div>
+                  <div class="text-muted small">Device status breakdown</div>
+                  <div class="status-breakdown settings-server-status">
+                    {% for status in status_order %}
+                      {% set meta = status_meta[status] %}
+                      <div class="status-pill {{ meta.class }}">
+                        <div class="status-pill-icon"><i class="bi {{ meta.icon }}"></i></div>
+                        <div class="status-pill-body">
+                          <div class="status-pill-label">{{ status }}</div>
+                          <div class="status-pill-count" id="settings-status-count-{{ status|lower }}">{{ dashboard.status_counts[status] }}</div>
+                        </div>
+                      </div>
+                    {% endfor %}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -584,6 +803,7 @@
 (() => {
   const settingsPage = document.getElementById("settingsPage");
   const pollerStatusUrl = settingsPage ? settingsPage.dataset.pollerStatusUrl : "";
+  const dashboardUrl = settingsPage ? settingsPage.dataset.dashboardUrl : "";
   const profileForm = document.getElementById("profileForm");
   const newBtn = document.getElementById("newProfileBtn");
   const editButtons = document.querySelectorAll(".profile-edit-btn");
@@ -691,6 +911,108 @@
     }
   };
 
+  const setDashboardText = (id, value) => {
+    const target = document.getElementById(id);
+    if (target) {
+      target.textContent = value ?? "";
+    }
+  };
+
+  const formatGb = (value) => {
+    if (value === null || value === undefined) {
+      return "N/A";
+    }
+    return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`;
+  };
+
+  const updateDashboardAlertUi = (data) => {
+    const container = document.getElementById("settings-snmp-alert-banner");
+    if (!container) return;
+    if (!data.snmp_alert || data.snmp_percent === null || !data.snmp_max_records) {
+      container.innerHTML = "";
+      return;
+    }
+    const percent = Number(data.snmp_percent).toFixed(1);
+    container.innerHTML = `
+      <div class="alert alert-${data.snmp_alert} py-2 mb-0 text-center">
+        SNMP storage usage is ${percent}% (${data.snmp_total}/${data.snmp_max_records} records).
+      </div>
+    `;
+  };
+
+  const updateDashboardMetricsUi = (data) => {
+    const metrics = data.system_metrics || {};
+    const scraper = data.scraper_status || {};
+    const statusCounts = data.status_counts || {};
+    const statusOrder = ["online", "warning", "offline", "maintenance", "unknown"];
+
+    setDashboardText("settings-metric-device-count", data.device_count ?? 0);
+    setDashboardText("settings-metric-site-count", data.site_count ?? 0);
+    setDashboardText("settings-metric-snmp-samples", data.snmp_sample_count ?? 0);
+    setDashboardText("settings-metric-snmp-walks", data.snmp_walk_count ?? 0);
+    if (data.snmp_max_records && data.snmp_max_records > 0) {
+      setDashboardText("settings-metric-snmp-storage", `${data.snmp_total} / ${data.snmp_max_records}`);
+      setDashboardText("settings-metric-snmp-storage-sub", `${data.snmp_remaining} records remaining`);
+    } else {
+      setDashboardText("settings-metric-snmp-storage", "Unlimited");
+      setDashboardText("settings-metric-snmp-storage-sub", `${data.snmp_total} records stored`);
+    }
+
+    const cpuText = metrics.cpu_percent === null || metrics.cpu_percent === undefined
+      ? `${metrics.cpu_count ?? 0} cores`
+      : `${Number(metrics.cpu_percent).toFixed(1)}% (${metrics.cpu_count ?? 0} cores)`;
+    setDashboardText("settings-dashboard-updated", metrics.captured_at ?? "N/A");
+    setDashboardText("settings-metric-system-captured-at", metrics.captured_at ?? "N/A");
+    setDashboardText("settings-metric-system-hostname", metrics.hostname ?? "N/A");
+    setDashboardText("settings-metric-system-platform", metrics.platform ?? "N/A");
+    setDashboardText("settings-metric-system-cpu", cpuText);
+    if (metrics.load_avg && metrics.load_avg.length === 3) {
+      setDashboardText(
+        "settings-metric-system-load",
+        `Load avg: ${Number(metrics.load_avg[0]).toFixed(2)}, ${Number(metrics.load_avg[1]).toFixed(2)}, ${Number(metrics.load_avg[2]).toFixed(2)}`,
+      );
+    } else {
+      setDashboardText("settings-metric-system-load", "");
+    }
+    if (metrics.mem_total) {
+      setDashboardText("settings-metric-system-memory", `${formatGb(metrics.mem_available)} free / ${formatGb(metrics.mem_total)}`);
+    } else {
+      setDashboardText("settings-metric-system-memory", "N/A");
+    }
+    if (metrics.mem_used_pct !== null && metrics.mem_used_pct !== undefined) {
+      setDashboardText("settings-metric-system-memory-sub", `${Number(metrics.mem_used_pct).toFixed(1)}% used`);
+    } else {
+      setDashboardText("settings-metric-system-memory-sub", "");
+    }
+    setDashboardText("settings-metric-system-uptime", metrics.uptime ?? "N/A");
+    setDashboardText("settings-metric-system-python", metrics.python_version ?? "N/A");
+
+    setDashboardText("settings-metric-scraper-monitored", `${data.device_count ?? 0} total (${data.snmp_device_count ?? 0} SNMP)`);
+    const pingLoop = scraper.ping_loop_running ? "Running" : "Stopped";
+    const snmpLoop = scraper.snmp_loop_running ? "Running" : "Stopped";
+    setDashboardText("settings-metric-scraper-loops", `Ping: ${pingLoop} | SNMP: ${snmpLoop}`);
+    setDashboardText("settings-metric-scraper-active", scraper.active_tasks ?? 0);
+    setDashboardText("settings-metric-scraper-active-detail", `Ping: ${scraper.ping_active_tasks ?? 0}, SNMP: ${scraper.snmp_active_tasks ?? 0}`);
+    const queuedJobs = scraper.queued_jobs ?? "N/A";
+    const runningJobs = scraper.running_jobs ?? "N/A";
+    setDashboardText("settings-metric-scraper-queued", queuedJobs);
+    setDashboardText("settings-metric-scraper-queued-detail", `Running: ${runningJobs}`);
+    setDashboardText("settings-metric-scraper-worker", scraper.worker_max === null || scraper.worker_max === undefined ? "Auto" : scraper.worker_max);
+    setDashboardText("settings-metric-scraper-threads", scraper.runtime_threads ?? 0);
+
+    if (data.avg_ping_ms === null || data.avg_ping_ms === undefined) {
+      setDashboardText("settings-metric-avg-ping", "N/A");
+    } else {
+      setDashboardText("settings-metric-avg-ping", `${Number(data.avg_ping_ms).toFixed(1)} ms`);
+    }
+    setDashboardText("settings-metric-avg-ping-samples", `Based on ${data.ping_sample_count ?? 0} samples`);
+
+    statusOrder.forEach((status) => {
+      const label = status.charAt(0).toUpperCase() + status.slice(1);
+      setDashboardText(`settings-status-count-${status}`, statusCounts[label] ?? 0);
+    });
+  };
+
   if (pollerStatusUrl) {
     const refreshPollerStatus = async () => {
       try {
@@ -708,6 +1030,26 @@
     };
     refreshPollerStatus();
     setInterval(refreshPollerStatus, 4000);
+  }
+
+  if (dashboardUrl) {
+    const refreshDashboardSnapshot = async () => {
+      try {
+        const response = await fetch(dashboardUrl, {
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!response.ok) return;
+        const payload = await response.json();
+        updateDashboardAlertUi(payload);
+        updateDashboardMetricsUi(payload);
+      } catch (_err) {
+        // Ignore transient dashboard polling failures.
+      }
+    };
+    refreshDashboardSnapshot();
+    setInterval(refreshDashboardSnapshot, 10000);
   }
 
   const setField = (name, value) => {
@@ -838,4 +1180,3 @@
 })();
 </script>
 {% endblock %}
-
