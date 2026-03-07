@@ -2,108 +2,31 @@
 {% block title %}Site Overview{% endblock %}
 
 {% block main %}
-  {% set status_order = ['Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'] %}
-  {% set status_meta = {
-    'Online': {'icon': 'bi-check-circle-fill', 'class': 'status-online'},
-    'Warning': {'icon': 'bi-exclamation-triangle-fill', 'class': 'status-warning'},
-    'Offline': {'icon': 'bi-x-circle-fill', 'class': 'status-offline'},
-    'Maintenance': {'icon': 'bi-tools', 'class': 'status-maintenance'},
-    'Unknown': {'icon': 'bi-question-circle-fill', 'class': 'status-unknown'},
-  } %}
-  {% macro device_table(devices, status_meta, empty_text) %}
-    <div class="hover-panel-body">
-      {% if devices %}
-        <table class="table table-sm table-hover align-middle mb-0">
-          <thead class="small text-muted">
-            <tr>
-              <th class="text-center">State</th>
-              <th>Device</th>
-              <th>IP</th>
-              <th class="text-end">Open</th>
-            </tr>
-          </thead>
-          <tbody class="small">
-            {% for device in devices %}
-              {% set meta = status_meta.get(device.status, status_meta['Unknown']) %}
-              <tr>
-                <td class="text-center text-muted"><i class="bi {{ meta.icon }}"></i></td>
-                <td>{{ device.name }}</td>
-                <td class="text-muted">{{ device.ip_address }}</td>
-                <td class="text-end">
-                  <a class="text-decoration-none" href="{{ device.detail_url }}">View</a>
-                </td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      {% else %}
-        <div class="hover-panel-empty">{{ empty_text }}</div>
-      {% endif %}
-    </div>
-  {% endmacro %}
-
-  <div class="container py-4 dashboard-shell" id="site-overview-shell" data-dashboard-url="{{ url_for('main.dashboard_data') }}">
+  <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
+  <div
+    class="container py-4 dashboard-shell site-overview-shell"
+    id="site-overview-shell"
+    data-dashboard-url="{{ url_for('main.dashboard_data') }}"
+    data-ack-url="{{ url_for('main.site_overview_ack_ipam_warning') }}"
+  >
     <section class="dashboard-section">
       <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
         <div>
-          <h3 class="mb-1">Sites Overview</h3>
-          <p class="text-muted mb-0">Device health snapshot per site.</p>
+          <h3 class="mb-1 d-flex align-items-center gap-2"><i class="bi bi-cpu"></i><span>Site Operations Overview</span></h3>
+          <p class="text-muted mb-0">Critical cross-site health at a glance.</p>
         </div>
         <div class="text-muted small">Sites tracked: <span id="site-count">{{ site_count }}</span></div>
       </div>
-      <div class="row g-4 site-manager-grid" id="site-overview-list">
-        {% if site_overview %}
-          {% for entry in site_overview %}
-            <div class="col-12 col-xl-6">
-              <section class="site-board site-board--summary">
-                <div class="site-board-header">
-                  <div>
-                    <h2 class="h5 mb-1">{{ entry.site.name }}</h2>
-                    <div class="text-muted small">
-                      {{ entry.site.location or 'Location not set' }}
-                      {% if entry.site.address %}
-                        <span class="text-muted">| {{ entry.site.address }}</span>
-                      {% endif %}
-                    </div>
-                  </div>
-                  <div class="site-pill site-pill-total">
-                    <div class="site-pill-label">Devices</div>
-                    <div class="site-pill-value">{{ entry.device_count }}</div>
-                  </div>
-                </div>
-                <div class="site-health-grid mt-3">
-                  <div class="status-pill status-neutral" data-status="All" tabindex="0">
-                    <div class="status-pill-icon"><i class="bi bi-hdd-network"></i></div>
-                    <div class="status-pill-body">
-                      <div class="status-pill-label">All devices</div>
-                      <div class="status-pill-count">{{ entry.device_count }}</div>
-                    </div>
-                    <div class="hover-panel hover-panel--wide">
-                      <div class="hover-panel-header">Devices at {{ entry.site.name }}</div>
-                      {{ device_table(entry.devices, status_meta, 'No devices in this site yet.') }}
-                    </div>
-                  </div>
-                  {% for status in status_order %}
-                    {% set meta = status_meta[status] %}
-                    <div class="status-pill {{ meta.class }}" data-status="{{ status }}" tabindex="0">
-                      <div class="status-pill-icon"><i class="bi {{ meta.icon }}"></i></div>
-                      <div class="status-pill-body">
-                        <div class="status-pill-label">{{ status }}</div>
-                        <div class="status-pill-count">{{ entry.status_counts[status] }}</div>
-                      </div>
-                      <div class="hover-panel">
-                        <div class="hover-panel-header">{{ status }} devices at {{ entry.site.name }}</div>
-                        {{ device_table(entry.status_devices[status], status_meta, 'No devices in this state.') }}
-                      </div>
-                    </div>
-                  {% endfor %}
-                </div>
-              </section>
-            </div>
-          {% endfor %}
-        {% else %}
-          <div class="col-12 text-muted">No sites configured yet.</div>
-        {% endif %}
+      <div class="site-highlights-grid" id="site-highlights"></div>
+    </section>
+
+    <section class="dashboard-section">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h4 class="h6 mb-0 d-flex align-items-center gap-2"><i class="bi bi-buildings"></i><span>Site Status</span></h4>
+        <span class="text-muted small">Click on a site to view its health.</span>
+      </div>
+      <div class="site-overview-grid" id="site-overview-list">
+        <div class="text-muted">Loading site overview...</div>
       </div>
     </section>
   </div>
@@ -118,198 +41,623 @@
         return;
       }
       const dashboardUrl = shell.dataset.dashboardUrl;
-      if (!dashboardUrl) {
+      const ackUrl = shell.dataset.ackUrl;
+      const csrfToken = (document.getElementById("csrfToken")?.value || "").trim();
+      const defaultHealthScoring = Object.freeze({
+        status_offline_weight: 35,
+        status_warning_weight: 22,
+        status_unknown_weight: 18,
+        status_maintenance_weight: 10,
+        interface_issue_weight: 6,
+        latency_issue_weight: 8,
+        poller_issue_weight: 30,
+        interface_component_cap: 20,
+        latency_component_cap: 20,
+        poller_component_cap: 20,
+        ipam_unmuted_warning_weight: 8,
+        ipam_component_cap: 25,
+        warning_threshold: 30,
+        elevated_threshold: 55,
+        critical_threshold: 80,
+      });
+      if (!dashboardUrl || !ackUrl) {
         return;
       }
 
-      const statusOrder = ["Online", "Warning", "Offline", "Maintenance", "Unknown"];
-      const statusMeta = {
-        Online: { icon: "bi-check-circle-fill", className: "status-online" },
-        Warning: { icon: "bi-exclamation-triangle-fill", className: "status-warning" },
-        Offline: { icon: "bi-x-circle-fill", className: "status-offline" },
-        Maintenance: { icon: "bi-tools", className: "status-maintenance" },
-        Unknown: { icon: "bi-question-circle-fill", className: "status-unknown" },
-      };
-
-      const escapeHtml = (value) => {
-        return String(value ?? "")
+      const escapeHtml = (value) =>
+        String(value ?? "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
           .replace(/"/g, "&quot;")
           .replace(/'/g, "&#39;");
-      };
-
-      const buildDeviceTable = (devices, emptyText) => {
-        if (!devices || devices.length === 0) {
-          return `<div class="hover-panel-empty">${escapeHtml(emptyText)}</div>`;
-        }
-        const rows = devices
-          .map((device) => {
-            const meta = statusMeta[device.status] || statusMeta.Unknown;
-            return `
-              <tr>
-                <td class="text-center text-muted"><i class="bi ${meta.icon}"></i></td>
-                <td>${escapeHtml(device.name)}</td>
-                <td class="text-muted">${escapeHtml(device.ip_address)}</td>
-                <td class="text-end"><a class="text-decoration-none" href="${escapeHtml(device.detail_url)}">View</a></td>
-              </tr>
-            `;
-          })
-          .join("");
-        return `
-          <table class="table table-sm table-hover align-middle mb-0">
-            <thead class="small text-muted">
-              <tr>
-                <th class="text-center">State</th>
-                <th>Device</th>
-                <th>IP</th>
-                <th class="text-end">Open</th>
-              </tr>
-            </thead>
-            <tbody class="small">${rows}</tbody>
-          </table>
-        `;
-      };
-
-      const buildHoverPanel = (title, devices, emptyText, wide = false) => {
-        const panelClass = wide ? "hover-panel hover-panel--wide" : "hover-panel";
-        return `
-          <div class="${panelClass}">
-            <div class="hover-panel-header">${escapeHtml(title)}</div>
-            <div class="hover-panel-body">
-              ${buildDeviceTable(devices, emptyText)}
-            </div>
-          </div>
-        `;
-      };
-
-      const buildStatusPill = (status, count, devices, title, label, wide = false) => {
-        const meta = statusMeta[status] || statusMeta.Unknown;
-        return `
-          <div class="status-pill ${meta.className}" data-status="${escapeHtml(status)}" tabindex="0">
-            <div class="status-pill-icon"><i class="bi ${meta.icon}"></i></div>
-            <div class="status-pill-body">
-              <div class="status-pill-label">${escapeHtml(label ?? status)}</div>
-              <div class="status-pill-count">${count ?? 0}</div>
-            </div>
-            ${buildHoverPanel(title, devices, "No devices in this state.", wide)}
-          </div>
-        `;
-      };
-
-      const buildTotalPill = (count, devices, siteName) => {
-        return `
-          <div class="status-pill status-neutral" data-status="All" tabindex="0">
-            <div class="status-pill-icon"><i class="bi bi-hdd-network"></i></div>
-            <div class="status-pill-body">
-              <div class="status-pill-label">All devices</div>
-              <div class="status-pill-count">${count ?? 0}</div>
-            </div>
-            ${buildHoverPanel(`Devices at ${siteName}`, devices, "No devices in this site yet.", true)}
-          </div>
-        `;
-      };
-
-      const shouldAlignLeft = (pill, panel) => {
-        if (window.matchMedia("(max-width: 991.98px)").matches) {
-          return false;
-        }
-        const rect = pill.getBoundingClientRect();
-        const panelWidth = panel.offsetWidth || 320;
-        const rightLimit = window.innerWidth - 16;
-        return rect.left + panelWidth > rightLimit;
-      };
-
-      const alignHoverPanel = (event) => {
-        const pill = event.target.closest(".status-pill");
-        if (!pill || !shell.contains(pill)) {
-          return;
-        }
-        const panel = pill.querySelector(".hover-panel");
-        if (!panel) {
-          return;
-        }
-        panel.classList.remove("hover-panel--left");
-        if (shouldAlignLeft(pill, panel)) {
-          panel.classList.add("hover-panel--left");
-        }
-      };
 
       const setText = (id, value) => {
         const target = document.getElementById(id);
         if (target) {
-          target.textContent = value ?? "";
+          target.textContent = String(value ?? "");
         }
       };
 
-      const renderSites = (data) => {
-        const container = document.getElementById("site-overview-list");
-        if (!container) {
-          return;
+      const toDate = (value) => {
+        if (!value) {
+          return null;
         }
-        const sites = data.site_overview || [];
-        if (sites.length === 0) {
-          container.innerHTML = '<div class="col-12 text-muted">No sites configured yet.</div>';
-          return;
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+      };
+
+      const formatAge = (isoValue) => {
+        const timestamp = toDate(isoValue);
+        if (!timestamp) {
+          return "Unknown";
         }
-        const html = sites
-          .map((entry) => {
-            const site = entry.site || {};
-            const locationParts = [];
-            if (site.location) {
-              locationParts.push(site.location);
-            }
-            if (site.address) {
-              locationParts.push(site.address);
-            }
-            const locationLine = locationParts.length ? locationParts.join(" | ") : "Location not set";
-            const totalPill = buildTotalPill(entry.device_count ?? 0, entry.devices || [], site.name || "Site");
-            const statusPills = statusOrder
-              .map((status) => {
-                const deviceList = entry.status_devices ? entry.status_devices[status] || [] : [];
-                const title = `${status} devices at ${site.name || "Site"}`;
-                return buildStatusPill(status, entry.status_counts?.[status] ?? 0, deviceList, title);
+        const diffMs = Date.now() - timestamp.getTime();
+        if (diffMs <= 0) {
+          return "just now";
+        }
+        const minutes = Math.floor(diffMs / 60000);
+        if (minutes < 60) {
+          return `${minutes}m ago`;
+        }
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) {
+          return `${hours}h ago`;
+        }
+        const days = Math.floor(hours / 24);
+        return `${days}d ago`;
+      };
+
+      const locationLine = (site) => {
+        const parts = [];
+        if (site?.location) {
+          parts.push(site.location);
+        }
+        if (site?.address) {
+          parts.push(site.address);
+        }
+        return parts.length ? parts.join(" | ") : "Location not set";
+      };
+
+      const clamp = (value, min, max) => {
+        const numeric = Number(value ?? 0);
+        if (!Number.isFinite(numeric)) {
+          return min;
+        }
+        return Math.min(max, Math.max(min, numeric));
+      };
+
+      const readScoreValue = (raw, fallback, min, max) => {
+        const value = Number(raw);
+        if (!Number.isFinite(value)) {
+          return fallback;
+        }
+        return Math.round(clamp(value, min, max));
+      };
+
+      const normalizeHealthScoring = (rawScoring) => {
+        const scoring = rawScoring && typeof rawScoring === "object" ? rawScoring : {};
+        const warningThreshold = readScoreValue(
+          scoring.warning_threshold,
+          defaultHealthScoring.warning_threshold,
+          0,
+          100
+        );
+        const elevatedThreshold = readScoreValue(
+          scoring.elevated_threshold,
+          Math.max(defaultHealthScoring.elevated_threshold, warningThreshold),
+          warningThreshold,
+          100
+        );
+        const criticalThreshold = readScoreValue(
+          scoring.critical_threshold,
+          Math.max(defaultHealthScoring.critical_threshold, elevatedThreshold),
+          elevatedThreshold,
+          100
+        );
+        return {
+          status_offline_weight: readScoreValue(
+            scoring.status_offline_weight,
+            defaultHealthScoring.status_offline_weight,
+            0,
+            100
+          ),
+          status_warning_weight: readScoreValue(
+            scoring.status_warning_weight,
+            defaultHealthScoring.status_warning_weight,
+            0,
+            100
+          ),
+          status_unknown_weight: readScoreValue(
+            scoring.status_unknown_weight,
+            defaultHealthScoring.status_unknown_weight,
+            0,
+            100
+          ),
+          status_maintenance_weight: readScoreValue(
+            scoring.status_maintenance_weight,
+            defaultHealthScoring.status_maintenance_weight,
+            0,
+            100
+          ),
+          interface_issue_weight: readScoreValue(
+            scoring.interface_issue_weight,
+            defaultHealthScoring.interface_issue_weight,
+            0,
+            100
+          ),
+          latency_issue_weight: readScoreValue(
+            scoring.latency_issue_weight,
+            defaultHealthScoring.latency_issue_weight,
+            0,
+            100
+          ),
+          poller_issue_weight: readScoreValue(
+            scoring.poller_issue_weight,
+            defaultHealthScoring.poller_issue_weight,
+            0,
+            100
+          ),
+          interface_component_cap: readScoreValue(
+            scoring.interface_component_cap,
+            defaultHealthScoring.interface_component_cap,
+            0,
+            100
+          ),
+          latency_component_cap: readScoreValue(
+            scoring.latency_component_cap,
+            defaultHealthScoring.latency_component_cap,
+            0,
+            100
+          ),
+          poller_component_cap: readScoreValue(
+            scoring.poller_component_cap,
+            defaultHealthScoring.poller_component_cap,
+            0,
+            100
+          ),
+          ipam_unmuted_warning_weight: readScoreValue(
+            scoring.ipam_unmuted_warning_weight,
+            defaultHealthScoring.ipam_unmuted_warning_weight,
+            0,
+            100
+          ),
+          ipam_component_cap: readScoreValue(
+            scoring.ipam_component_cap,
+            defaultHealthScoring.ipam_component_cap,
+            0,
+            100
+          ),
+          warning_threshold: warningThreshold,
+          elevated_threshold: elevatedThreshold,
+          critical_threshold: criticalThreshold,
+        };
+      };
+
+      const healthLegendTooltip = (healthScoring) => {
+        const scoring = normalizeHealthScoring(healthScoring);
+        return `Risk score = criticality-weighted status pressure + offline outage compounding + managed-interface pressure (${scoring.interface_issue_weight} each, max ${scoring.interface_component_cap}) + latency pressure (${scoring.latency_issue_weight} each, max ${scoring.latency_component_cap}) + poller pressure (${scoring.poller_issue_weight}, max ${scoring.poller_component_cap}) + unmuted IPAM warning pressure (${scoring.ipam_unmuted_warning_weight} each, max ${scoring.ipam_component_cap}), clamped to 0-100. Bands: Warning ${scoring.warning_threshold}+, Elevated ${scoring.elevated_threshold}+, Critical ${scoring.critical_threshold}+. Full-site offline outages are forced to 100. If the ping poller is offline, site health is shown as Unknown.`;
+      };
+
+      const riskHue = (riskScore) => {
+        const normalized = clamp(riskScore, 0, 100);
+        return Math.round(120 - (normalized / 100) * 120);
+      };
+
+      const riskColor = (riskScore) => `hsl(${riskHue(riskScore)}, 78%, 42%)`;
+
+      const issueListHtml = (issues) => {
+        if (!Array.isArray(issues) || issues.length === 0) {
+          return '<div class="site-empty">No active equipment issues.</div>';
+        }
+        const listHtml = `
+          <ul class="site-issue-list">
+            ${issues
+              .map((issue) => {
+                const detailUrl = issue?.detail_url ? escapeHtml(issue.detail_url) : "";
+                const openLink = detailUrl
+                  ? `<a class="site-inline-link" href="${detailUrl}">Open device</a>`
+                  : "";
+                return `
+                  <li class="site-issue-item">
+                    <span>${escapeHtml(issue?.summary || "Issue")}</span>
+                    ${openLink}
+                  </li>
+                `;
               })
-              .join("");
-            return `
-              <div class="col-12 col-xl-6">
-                <section class="site-board site-board--summary">
-                  <div class="site-board-header">
+              .join("")}
+          </ul>
+        `;
+        return issues.length > 10 ? `<div class="site-scroll-cap">${listHtml}</div>` : listHtml;
+      };
+
+      const subnetTableHtml = (subnets) => {
+        if (!Array.isArray(subnets) || subnets.length === 0) {
+          return '<div class="site-empty">No subnets assigned to this site.</div>';
+        }
+        const tableHtml = `
+          <div class="table-responsive site-table-wrap">
+            <table class="table table-sm align-middle mb-0 site-compact-table">
+              <thead>
+                <tr>
+                  <th>Subnet</th>
+                  <th>VLAN</th>
+                  <th class="text-end">24h Warnings</th>
+                  <th class="text-end">Total Warnings</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${subnets
+                  .map(
+                    (subnet) => `
+                      <tr>
+                        <td>
+                          <div class="fw-semibold">${escapeHtml(subnet?.cidr || "-")}</div>
+                          <div class="text-muted small">${escapeHtml(subnet?.description || "No description")}</div>
+                        </td>
+                        <td>${subnet?.vlan ?? "-"}</td>
+                        <td class="text-end">${subnet?.recent_unmuted_warnings ?? 0}</td>
+                        <td class="text-end">${subnet?.warning_total ?? 0}</td>
+                      </tr>
+                    `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+        return subnets.length > 10 ? `<div class="site-scroll-cap">${tableHtml}</div>` : tableHtml;
+      };
+
+      const warningListHtml = (entry, warningWindowHours) => {
+        const warnings = Array.isArray(entry?.recent_unmuted_ipam_warnings)
+          ? entry.recent_unmuted_ipam_warnings
+          : [];
+        const mutedCount = Number(entry?.muted_recent_ipam_warning_count || 0);
+        if (warnings.length === 0) {
+          return `
+            <div class="site-empty">
+              No unmuted warning alarms in the last ${warningWindowHours} hours.
+              ${mutedCount > 0 ? `<div class="small text-muted mt-2">${mutedCount} warning(s) muted.</div>` : ""}
+            </div>
+          `;
+        }
+        const listHtml = `
+          <ul class="site-warning-list">
+            ${warnings
+              .map(
+                (warning) => `
+                  <li class="site-warning-item">
                     <div>
-                      <h2 class="h5 mb-1">${escapeHtml(site.name ?? "Unnamed Site")}</h2>
-                      <div class="text-muted small">${escapeHtml(locationLine)}</div>
+                      <div class="fw-semibold">${escapeHtml(warning?.ip_address || "-")} <span class="text-muted">(${escapeHtml(warning?.network_cidr || "-")})</span></div>
+                      <div class="small text-muted">Last seen ${escapeHtml(formatAge(warning?.last_seen_at))}</div>
                     </div>
-                    <div class="site-pill site-pill-total">
-                      <div class="site-pill-label">Devices</div>
-                      <div class="site-pill-value">${entry.device_count ?? 0}</div>
+                    <div class="d-flex align-items-center gap-2">
+                      <a href="${escapeHtml(warning?.ipam_url || "#")}" class="site-inline-link">IPAM</a>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-outline-secondary"
+                        data-ack-address-id="${Number(warning?.address_id || 0)}"
+                      >
+                        Acknowledge
+                      </button>
                     </div>
+                  </li>
+                `
+              )
+              .join("")}
+          </ul>
+        `;
+        return warnings.length > 10 ? `<div class="site-scroll-cap">${listHtml}</div>` : listHtml;
+      };
+
+      const siteCardHtml = (entry, warningWindowHours, healthScoring) => {
+        const site = entry?.site || {};
+        const statusCounts = entry?.status_counts || {};
+        const issueCount = Number(entry?.equipment_issue_count || 0);
+        const ipamRecent = Number(entry?.recent_unmuted_ipam_warning_count || 0);
+        const mutedRecent = Number(entry?.muted_recent_ipam_warning_count || 0);
+        const impactedDevices = Number(entry?.impacted_device_count || 0);
+        const latencyIssues = Number(entry?.latency_issue_count || 0);
+        const pollerImpacted = Number(entry?.poller_impacted_device_count || 0);
+        const riskScore = clamp(
+          Number(entry?.risk_score ?? entry?.critical_score ?? 0),
+          0,
+          100
+        );
+        const healthUnknown = Boolean(entry?.health_unknown_due_to_poller) || String(entry?.risk_band || "").toLowerCase() === "unknown";
+        const meterMarkerLeft = healthUnknown ? 50 : clamp(riskScore, 2, 98);
+        const riskBandRaw = healthUnknown ? "Unknown" : (entry?.risk_band || "Stable");
+        const riskBand = escapeHtml(riskBandRaw);
+        const meterColor = healthUnknown ? "#6c757d" : riskColor(riskScore);
+        const meterLabel = healthUnknown ? "Unknown" : `${Math.round(riskScore)}/100 ${riskBand}`;
+        const meterAria = healthUnknown
+          ? "Site health unknown because poller is offline."
+          : `Site risk ${Math.round(riskScore)} out of 100 (${riskBand})`;
+        const meterOfflineHint = healthUnknown
+          ? '<div class="small text-muted">Poller offline - current site health confidence unavailable.</div>'
+          : "";
+        const meterFillWidth = healthUnknown ? 50 : Math.round(riskScore);
+        return `
+          <details class="site-overview-card" data-site-id="${Number(site?.id || 0)}">
+            <summary class="site-overview-summary">
+              <div class="site-summary-main">
+                <span class="site-summary-expander" aria-hidden="true"><i class="bi bi-chevron-right"></i></span>
+                <div class="site-summary-main-copy">
+                  <h5 class="mb-1 d-flex align-items-center gap-1"><i class="bi bi-diagram-3"></i><span>${escapeHtml(site?.name || "Unnamed Site")}</span></h5>
+                  <div class="text-muted small d-flex align-items-center gap-1"><i class="bi bi-geo-alt"></i><span>${escapeHtml(locationLine(site))}</span></div>
+                  <div class="site-summary-toggle-hint small text-muted">
+                    <span class="when-collapsed">Collapsed menu element - click to expand</span>
+                    <span class="when-open">Expanded - click to collapse</span>
                   </div>
-                  <div class="site-health-grid mt-3">
-                    ${totalPill}
-                    ${statusPills}
+                </div>
+              </div>
+              <div class="site-summary-side">
+                <div class="site-summary-chip-row">
+                  <span class="site-summary-chip">Devices ${Number(entry?.device_count || 0)}</span>
+                  <span class="site-summary-chip">Impacted ${impactedDevices}</span>
+                  <span class="site-summary-chip">Issues ${issueCount}</span>
+                  <span class="site-summary-chip">Latency ${latencyIssues}</span>
+                  <span class="site-summary-chip">Poller ${pollerImpacted}</span>
+                  <span class="site-summary-chip">IPAM ${ipamRecent}</span>
+                  <span class="site-summary-chip">Muted ${mutedRecent}</span>
+                </div>
+                <div class="site-health-meter" role="img" aria-label="${escapeHtml(meterAria)}">
+                  <div class="site-health-meter-head">
+                    <span class="d-inline-flex align-items-center gap-1">
+                      <i class="bi bi-heart-pulse"></i>
+                      <span>Health Meter</span>
+                      <button
+                        type="button"
+                        class="site-meter-help"
+                        data-bs-toggle="tooltip"
+                        data-bs-placement="top"
+                        title="${escapeHtml(healthLegendTooltip(healthScoring))}"
+                        aria-label="Explain health meter scoring"
+                      >
+                        <i class="bi bi-info-circle"></i>
+                      </button>
+                    </span>
+                    <strong style="color:${meterColor};">${meterLabel}</strong>
+                  </div>
+                  ${meterOfflineHint}
+                  <div class="site-health-meter-track">
+                    <span class="site-health-meter-fill" style="width:${meterFillWidth}%; background:${meterColor};"></span>
+                    <span class="site-health-meter-marker" style="left:${meterMarkerLeft}%; background:${meterColor};"></span>
+                  </div>
+                  <div class="site-health-meter-scale"><span>Healthy</span><span>Warning</span><span>Critical</span></div>
+                </div>
+              </div>
+            </summary>
+            <div class="site-overview-body">
+              <section class="site-panel">
+                <h6 class="site-panel-title"><i class="bi bi-speedometer2 me-1"></i>Operational Snapshot</h6>
+                <div class="site-kpi-row">
+                  <span class="site-kpi">Online <strong>${Number(statusCounts?.Online || 0)}</strong></span>
+                  <span class="site-kpi">Warning <strong>${Number(statusCounts?.Warning || 0)}</strong></span>
+                  <span class="site-kpi">Offline <strong>${Number(statusCounts?.Offline || 0)}</strong></span>
+                  <span class="site-kpi">Unknown <strong>${Number(statusCounts?.Unknown || 0)}</strong></span>
+                  <span class="site-kpi">Latency <strong>${latencyIssues}</strong></span>
+                  <span class="site-kpi">Impacted <strong>${impactedDevices}</strong></span>
+                  <span class="site-kpi">Subnets <strong>${Number(entry?.subnet_count || 0)}</strong></span>
+                </div>
+              </section>
+
+              <div class="site-detail-grid">
+                <section class="site-panel">
+                  <h6 class="site-panel-title"><i class="bi bi-exclamation-octagon me-1"></i>Equipment Issues</h6>
+                  ${issueListHtml(entry?.equipment_issues)}
+                </section>
+
+                <section class="site-panel">
+                  <h6 class="site-panel-title"><i class="bi bi-calendar3 me-1"></i>Scheduled Scripts</h6>
+                  <div class="site-placeholder">
+                    <span class="badge bg-secondary">Feature not yet deployed</span>
+                    <p class="mb-0 mt-2 small text-muted">Script scheduling is not active in this release.</p>
+                  </div>
+                </section>
+
+                <section class="site-panel">
+                  <h6 class="site-panel-title"><i class="bi bi-diagram-2 me-1"></i>Subnet Ranges</h6>
+                  ${subnetTableHtml(entry?.subnets)}
+                </section>
+
+                <section class="site-panel">
+                  <h6 class="site-panel-title"><i class="bi bi-broadcast-pin me-1"></i>IPAM Warning Alarms (Last ${Number(warningWindowHours || 24)}h)</h6>
+                  ${warningListHtml(entry, Number(warningWindowHours || 24))}
+                </section>
+
+                <section class="site-panel">
+                  <h6 class="site-panel-title"><i class="bi bi-bell me-1"></i>Alarms</h6>
+                  <div class="site-placeholder site-placeholder-disabled">
+                    <span class="badge bg-dark">Feature not yet deployed</span>
+                    <p class="mb-0 mt-2 small">Alarming is currently not in use.</p>
                   </div>
                 </section>
               </div>
-            `;
+            </div>
+          </details>
+        `;
+      };
+
+      const renderHighlights = (data) => {
+        const target = document.getElementById("site-highlights");
+        if (!target) {
+          return;
+        }
+        const sites = Array.isArray(data?.site_overview) ? data.site_overview : [];
+        const rankedSites = [...sites].sort((a, b) => {
+          const riskDiff = Number(b?.risk_score ?? b?.critical_score ?? 0) - Number(a?.risk_score ?? a?.critical_score ?? 0);
+          if (riskDiff !== 0) {
+            return riskDiff;
+          }
+          return String(a?.site?.name || "").localeCompare(String(b?.site?.name || ""));
+        });
+        const topSites = rankedSites.filter((item) => Number(item?.risk_score ?? item?.critical_score ?? 0) > 0).slice(0, 5);
+        target.innerHTML = `
+          <article class="site-highlight-card">
+            <div class="site-highlight-head">
+              <span class="site-highlight-icon"><i class="bi bi-exclamation-diamond"></i></span>
+              <div class="site-highlight-label">Sites Needing Attention</div>
+            </div>
+            <div class="site-highlight-value">${Number(data?.site_attention_count || 0)}</div>
+          </article>
+          <article class="site-highlight-card">
+            <div class="site-highlight-head">
+              <span class="site-highlight-icon"><i class="bi bi-activity"></i></span>
+              <div class="site-highlight-label">Poller Health</div>
+            </div>
+            <div class="site-highlight-value">${data?.poller_issue ? "Degraded" : "Healthy"}</div>
+            <div class="small text-muted mt-2">
+              Impacted devices ${Number(data?.poller_impacted_device_count || 0)}
+            </div>
+          </article>
+          <article class="site-highlight-card">
+            <div class="site-highlight-head">
+              <span class="site-highlight-icon"><i class="bi bi-broadcast-pin"></i></span>
+              <div class="site-highlight-label">Active IPAM Warnings (24h)</div>
+            </div>
+            <div class="site-highlight-value">${Number(data?.site_recent_ipam_warning_count || 0)}</div>
+          </article>
+          <article class="site-highlight-card">
+            <div class="site-highlight-head">
+              <span class="site-highlight-icon"><i class="bi bi-bell-slash"></i></span>
+              <div class="site-highlight-label">Muted Warnings (24h)</div>
+            </div>
+            <div class="site-highlight-value">${Number(data?.site_muted_recent_ipam_warning_count || 0)}</div>
+          </article>
+          <article class="site-highlight-card">
+            <div class="site-highlight-head">
+              <span class="site-highlight-icon"><i class="bi bi-graph-up-arrow"></i></span>
+              <div class="site-highlight-label">Highest Risk Sites</div>
+            </div>
+            <div class="site-highlight-list">
+              ${
+                topSites.length
+                  ? topSites
+                      .map(
+                        (site) => {
+                          const risk = clamp(Number(site?.risk_score ?? site?.critical_score ?? 0), 0, 100);
+                          return `<span class="site-highlight-pill">${escapeHtml(site?.site?.name || "Site")} (Risk ${Math.round(risk)})</span>`;
+                        }
+                      )
+                      .join("")
+                  : '<span class="text-muted small">No active high-risk sites.</span>'
+              }
+            </div>
+          </article>
+        `;
+      };
+
+      const renderSites = (data) => {
+        const target = document.getElementById("site-overview-list");
+        if (!target) {
+          return;
+        }
+        const openSiteIds = new Set(
+          [...target.querySelectorAll("details.site-overview-card[open]")].map((card) => String(card.dataset.siteId || ""))
+        );
+        const sites = Array.isArray(data?.site_overview) ? data.site_overview : [];
+        const warningWindowHours = Number(data?.site_warning_window_hours || 24);
+        const healthScoring = normalizeHealthScoring(data?.site_health_scoring);
+        if (sites.length === 0) {
+          target.innerHTML = '<div class="text-muted">No sites configured yet.</div>';
+          return;
+        }
+        const sorted = [...sites].sort((a, b) => {
+          const riskDiff = Number(b?.risk_score ?? b?.critical_score ?? 0) - Number(a?.risk_score ?? a?.critical_score ?? 0);
+          if (riskDiff !== 0) {
+            return riskDiff;
+          }
+          return String(a?.site?.name || "").localeCompare(String(b?.site?.name || ""));
+        });
+        target.innerHTML = sorted
+          .map((entry) => {
+            const siteId = String(entry?.site?.id || "");
+            const html = siteCardHtml(entry, warningWindowHours, healthScoring);
+            if (!openSiteIds.has(siteId)) {
+              return html;
+            }
+            return html.replace("<details ", "<details open ");
           })
           .join("");
-        container.innerHTML = html;
       };
 
       const refreshOverview = async () => {
         try {
-          const response = await fetch(dashboardUrl, { headers: { Accept: "application/json" } });
+          const response = await fetch(dashboardUrl, {
+            headers: { Accept: "application/json" },
+          });
           if (!response.ok) {
             return;
           }
           const data = await response.json();
-          setText("site-count", data.site_count ?? 0);
+          setText("site-count", data?.site_count ?? 0);
+          renderHighlights(data);
           renderSites(data);
-        } catch (error) {
+          initializeTooltips();
+        } catch (_error) {
           return;
         }
       };
+
+      const initializeTooltips = () => {
+        if (typeof window.yaarInitTooltips === "function") {
+          window.yaarInitTooltips(shell);
+          return;
+        }
+        if (!window.bootstrap || !bootstrap.Tooltip) {
+          return;
+        }
+        shell.querySelectorAll("[data-bs-toggle='tooltip']").forEach((node) => {
+          const existing = bootstrap.Tooltip.getInstance(node);
+          if (existing) {
+            existing.dispose();
+          }
+          new bootstrap.Tooltip(node, { trigger: "hover" });
+        });
+      };
+
+      const acknowledgeWarning = async (addressId, button) => {
+        if (!Number.isInteger(addressId) || addressId <= 0) {
+          return;
+        }
+        if (button) {
+          button.disabled = true;
+        }
+        try {
+          const response = await fetch(ackUrl, {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              "X-CSRFToken": csrfToken,
+            },
+            body: JSON.stringify({ address_id: addressId }),
+          });
+          if (!response.ok) {
+            if (button) {
+              button.disabled = false;
+            }
+            return;
+          }
+          await refreshOverview();
+        } catch (_error) {
+          if (button) {
+            button.disabled = false;
+          }
+        }
+      };
+
+      shell.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-ack-address-id]");
+        if (!button) {
+          return;
+        }
+        event.preventDefault();
+        const addressId = Number(button.dataset.ackAddressId || 0);
+        acknowledgeWarning(addressId, button);
+      });
 
       refreshOverview();
       if (window.io) {
@@ -321,8 +669,6 @@
           refreshOverview();
         });
       }
-      shell.addEventListener("mouseover", alignHoverPanel);
-      shell.addEventListener("focusin", alignHoverPanel);
     })();
   </script>
 {% endblock %}

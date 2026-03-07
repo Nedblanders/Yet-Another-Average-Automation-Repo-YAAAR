@@ -104,6 +104,7 @@ def _populate_device_form(form: DeviceForm, device: Device | None = None) -> Non
             form.device_type.data = DEVICE_TYPE_OTHER
             form.alive_check_method.data = "ping"
             form.snmp_port.data = 161
+            form.device_criticality.data = 3
             form.script_execution_enabled.data = False
         return
     form.has_snmp_community = bool(
@@ -130,6 +131,7 @@ def _populate_device_form(form: DeviceForm, device: Device | None = None) -> Non
     form.manufacturer.data = device.manufacturer or ""
     form.status.data = device.status or "Unknown"
     form.site_id.data = device.site_id or 0
+    form.device_criticality.data = max(1, min(5, int(device.criticality or 3)))
     form.alive_check_method.data = device.alive_check_method or "ping"
     form.snmp_port.data = device.snmp_port or 161
     form.snmp_v3_user.data = device.snmp_v3_user or ""
@@ -158,6 +160,7 @@ def _apply_device_form(device: Device, form: DeviceForm) -> None:
             "model",
             "manufacturer",
             "status",
+            "criticality",
             "alive_check_method",
             "snmp_port",
             "script_execution_enabled",
@@ -189,6 +192,12 @@ def _apply_device_form(device: Device, form: DeviceForm) -> None:
     device.model = (form.model.data or "").strip() or None
     device.manufacturer = (form.manufacturer.data or "").strip() or None
     device.status = form.status.data or "Unknown"
+    raw_criticality = form.device_criticality.data
+    try:
+        parsed_criticality = int(raw_criticality)
+    except (TypeError, ValueError):
+        parsed_criticality = 3
+    device.criticality = max(1, min(5, parsed_criticality))
     device.site_id = form.site_id.data or None
     device.alive_check_method = form.alive_check_method.data or "ping"
     device.snmp_port = form.snmp_port.data or 161
@@ -279,6 +288,7 @@ def _device_form_payload_from_device(device: Device) -> dict[str, str]:
         "model": device.model or "",
         "manufacturer": device.manufacturer or "",
         "status": device.status or "Unknown",
+        "device_criticality": str(max(1, min(5, int(device.criticality or 3)))),
         "alive_check_method": device.alive_check_method or "ping",
         "snmp_port": str(device.snmp_port or 161),
         "snmp_community": "",
@@ -1657,6 +1667,8 @@ def device_manager():
             summary = device_summaries.get(interface.device_id)
             if not summary:
                 continue
+            if interface.is_monitored is False:
+                continue
             states = summary.get("interface_states")
             if not isinstance(states, dict):
                 continue
@@ -2469,6 +2481,7 @@ def device_detail(device_id: int):
         {"label": "Hostname", "value": device.hostname or "-"},
         {"label": "IP Address", "value": device.ip_address or "-"},
         {"label": "Device type", "value": device.normalized_device_type},
+        {"label": "Device criticality", "value": max(1, min(5, int(device.criticality or 3)))},
         {"label": "Manufacturer", "value": device.manufacturer or "-"},
         {"label": "Model", "value": device.model or "-"},
         {"label": "IOS Version", "value": ios_version},
@@ -2540,6 +2553,7 @@ def device_detail(device_id: int):
     any_interface_stale = False
     stale_interface_count = 0
     down_interface_count = 0
+    managed_interface_count = 0
     interfaces = (
         DeviceInterface.query.filter_by(device_id=device.id)
         .order_by(DeviceInterface.if_index.asc())
@@ -2547,6 +2561,10 @@ def device_detail(device_id: int):
     )
     interface_name_map: dict[int, str] = {}
     for interface in interfaces:
+        is_monitored = bool(
+            True if interface.is_monitored is None else interface.is_monitored
+        )
+        interface_criticality = max(1, min(5, int(interface.criticality or 3)))
         status_label, status_class = _interface_status(
             interface.admin_status,
             interface.oper_status,
@@ -2556,12 +2574,15 @@ def device_detail(device_id: int):
             last_polled = interface.last_polled_at
             if last_polled is None or last_polled < interface_stale_cutoff:
                 interface_stale = True
-        if interface_stale:
+        if interface_stale and is_monitored:
             any_interface_stale = True
             stale_interface_count += 1
         if interface_stale:
             status_label = "Unknown"
             status_class = "text-muted"
+        if not is_monitored:
+            status_class = "text-muted"
+            status_label = "Ignored"
         admin_status_label = (
             "Unknown" if interface_stale else _admin_status_label(interface.admin_status)
         )
@@ -2582,11 +2603,15 @@ def device_detail(device_id: int):
             if interface.utilization_pct is not None
             else "-"
         )
-        if status_label in {"Down", "Admin Down"}:
+        if is_monitored:
+            managed_interface_count += 1
+        if is_monitored and status_label in {"Down", "Admin Down"}:
             down_interface_count += 1
         metrics = [
             {"label": "Interface", "value": name},
             {"label": "Description", "value": description or "-"},
+            {"label": "Managed", "value": "Yes" if is_monitored else "No"},
+            {"label": "Criticality", "value": str(interface_criticality)},
             {"label": "Admin status", "value": admin_status_label},
             {"label": "Oper status", "value": oper_status_label},
             {"label": "If index", "value": interface.if_index},
@@ -2623,6 +2648,13 @@ def device_detail(device_id: int):
                 ),
                 "metrics": metrics,
                 "if_index": interface.if_index,
+                "is_monitored": is_monitored,
+                "criticality": interface_criticality,
+                "monitoring_url": url_for(
+                    "main.update_interface_monitoring",
+                    device_id=device.id,
+                    if_index=interface.if_index,
+                ),
                 "history_link": url_for(
                     "main.device_interfaces",
                     device_id=device.id,
@@ -2773,7 +2805,7 @@ def device_detail(device_id: int):
     )
 
     site_placement = _build_site_placement(device)
-    tracked_interface_count = len(interface_rows)
+    tracked_interface_count = managed_interface_count
     latency_high_threshold = float(
         current_app.config.get("LATENCY_HIGH_THRESHOLD_MS", 50) or 50
     )
@@ -2880,6 +2912,10 @@ def device_interfaces(device_id: int):
         )
     interface_options = []
     for interface in interfaces:
+        is_monitored = bool(
+            True if interface.is_monitored is None else interface.is_monitored
+        )
+        interface_criticality = max(1, min(5, int(interface.criticality or 3)))
         interface_stale = False
         if interface_stale_cutoff:
             last_polled = interface.last_polled_at
@@ -2893,6 +2929,9 @@ def device_interfaces(device_id: int):
         if interface_stale:
             status_label = "Unknown"
             status_class = "text-muted"
+        if not is_monitored:
+            status_label = "Ignored"
+            status_class = "text-muted"
         interface_options.append(
             {
                 "if_index": interface.if_index,
@@ -2900,6 +2939,8 @@ def device_interfaces(device_id: int):
                 "status_label": status_label,
                 "status_class": status_class,
                 "stale": interface_stale,
+                "is_monitored": is_monitored,
+                "criticality": interface_criticality,
             }
         )
 
@@ -2939,6 +2980,12 @@ def device_interfaces(device_id: int):
             "description": description,
             "status_label": status_label,
             "status_class": status_class,
+            "is_monitored": bool(
+                True
+                if selected_interface.is_monitored is None
+                else selected_interface.is_monitored
+            ),
+            "criticality": max(1, min(5, int(selected_interface.criticality or 3))),
             "admin_status": "Unknown"
             if interface_stale
             else _admin_status_label(selected_interface.admin_status),
@@ -2964,6 +3011,11 @@ def device_interfaces(device_id: int):
             "if_index": selected_interface.if_index,
             "if_type": selected_interface.if_type or "-",
             "stale": interface_stale,
+            "monitoring_url": url_for(
+                "main.update_interface_monitoring",
+                device_id=device.id,
+                if_index=selected_interface.if_index,
+            ),
         }
 
     if selected_if_index and selected_interface:
@@ -3042,6 +3094,67 @@ def device_interfaces_data(device_id: int):
             "has_samples": history_context.get("has_samples"),
         }
     )
+
+
+@bp.route(
+    "/device/<int:device_id>/interfaces/<int:if_index>/monitoring",
+    methods=["POST"],
+)
+def update_interface_monitoring(device_id: int, if_index: int):
+    device = Device.query.get_or_404(device_id)
+    interface = DeviceInterface.query.filter_by(
+        device_id=device.id,
+        if_index=if_index,
+    ).first()
+    if not interface:
+        flash("Interface not found for this device.", "warning")
+        return redirect(url_for("main.device_detail", device_id=device.id))
+
+    old_monitored = bool(True if interface.is_monitored is None else interface.is_monitored)
+    old_criticality = max(1, min(5, int(interface.criticality or 3)))
+
+    raw_monitored = request.form.get("is_monitored")
+    if raw_monitored is None:
+        new_monitored = not old_monitored
+    else:
+        new_monitored = str(raw_monitored).strip().lower() in {
+            "1",
+            "true",
+            "on",
+            "yes",
+        }
+
+    raw_criticality = request.form.get("criticality")
+    parsed_criticality = _parse_int(raw_criticality)
+    if parsed_criticality is None:
+        new_criticality = old_criticality
+    else:
+        new_criticality = max(1, min(5, parsed_criticality))
+
+    interface.is_monitored = new_monitored
+    interface.criticality = new_criticality
+
+    if old_monitored != new_monitored:
+        record_device_change(
+            device.id,
+            f"interface_{if_index}_is_monitored",
+            old_monitored,
+            new_monitored,
+            "manual",
+        )
+    if old_criticality != new_criticality:
+        record_device_change(
+            device.id,
+            f"interface_{if_index}_criticality",
+            old_criticality,
+            new_criticality,
+            "manual",
+        )
+
+    db.session.commit()
+    emit_device_update(device.id, "interface_settings")
+    flash("Interface monitoring settings updated.", "success")
+    return redirect(url_for("main.device_detail", device_id=device.id))
 
 
 @bp.route("/device/<int:device_id>/latency", methods=["GET"])

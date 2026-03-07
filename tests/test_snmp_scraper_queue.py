@@ -257,6 +257,33 @@ class SnmpScraperQueueTests(unittest.TestCase):
             self.assertIn("queued_jobs=", message)
             self.assertIn("running_jobs=", message)
 
+    def test_dispatch_due_jobs_skips_when_shutdown_requested(self) -> None:
+        with self.app.app_context():
+            device = self._create_device("14")
+            job = self._create_job(device_id=device.id, task_key="ping")
+            job_id = int(job.id)
+        snmp_scraper._stop_event.set()
+        snmp_scraper._dispatch_due_jobs(self.app)
+        with self.app.app_context():
+            queued = PollJob.query.get(job_id)
+            self.assertIsNotNone(queued)
+            self.assertEqual(queued.status, "queued")
+            self.assertEqual(PollJobRun.query.count(), 0)
+
+    def test_stop_snmp_scraper_times_out_when_active_jobs_stuck(self) -> None:
+        with snmp_scraper._active_tasks_lock:
+            snmp_scraper._active_tasks = 1
+        stopped = snmp_scraper.stop_snmp_scraper(self.app, wait_timeout=0.01)
+        self.assertFalse(stopped)
+        self.assertTrue(snmp_scraper._stop_event.is_set())
+
+    def test_stop_snmp_scraper_succeeds_without_active_jobs(self) -> None:
+        with snmp_scraper._active_tasks_lock:
+            snmp_scraper._active_tasks = 0
+        stopped = snmp_scraper.stop_snmp_scraper(self.app, wait_timeout=0.05)
+        self.assertTrue(stopped)
+        self.assertTrue(snmp_scraper._stop_event.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()

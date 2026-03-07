@@ -39,6 +39,7 @@ class Device(db.Model):
     last_updated = db.Column(db.DateTime, nullable=False)
     configuration = db.Column(db.Text, nullable=True)
     status = db.Column(db.String(32), nullable=True)
+    criticality = db.Column(db.Integer, nullable=False, default=3)
     alive_check_method = db.Column(db.String(16), nullable=False, default="ping")
     snmp_port = db.Column(db.Integer, nullable=True, default=161)
     snmp_community_encrypted = db.Column(db.LargeBinary, nullable=True)
@@ -346,6 +347,7 @@ class Device(db.Model):
             "created_at": self.created_at.isoformat(),
             "last_updated": self.last_updated.isoformat(),
             "alive_check_method": self.alive_check_method,
+            "criticality": self.criticality,
             "snmp_port": self.snmp_port,
             "snmp_walk_mode": self.snmp_walk_mode,
             "script_execution_enabled": bool(self.script_execution_enabled),

@@ -373,6 +373,34 @@
             </form>
 
             <details class="script-details settings-subsection mt-3">
+              <summary><i class="bi bi-heart-pulse me-2"></i>Site Health Monitoring Settings</summary>
+              <div class="script-details-body">
+                <p class="small text-muted mb-3">Configure scoring weights and thresholds to reflect the operational criticality of each site-health signal.</p>
+                <form method="post" novalidate>
+                  {{ site_health_form.hidden_tag() }}
+                  <div class="row g-3">
+                    <div class="col-12 col-md-3">{{ site_health_form.status_offline_weight.label(class='form-label') }}{{ site_health_form.status_offline_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.status_warning_weight.label(class='form-label') }}{{ site_health_form.status_warning_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.status_unknown_weight.label(class='form-label') }}{{ site_health_form.status_unknown_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.status_maintenance_weight.label(class='form-label') }}{{ site_health_form.status_maintenance_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.interface_issue_weight.label(class='form-label') }}{{ site_health_form.interface_issue_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.latency_issue_weight.label(class='form-label') }}{{ site_health_form.latency_issue_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.poller_issue_weight.label(class='form-label') }}{{ site_health_form.poller_issue_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.interface_component_cap.label(class='form-label') }}{{ site_health_form.interface_component_cap(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.latency_component_cap.label(class='form-label') }}{{ site_health_form.latency_component_cap(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.poller_component_cap.label(class='form-label') }}{{ site_health_form.poller_component_cap(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.ipam_unmuted_warning_weight.label(class='form-label') }}{{ site_health_form.ipam_unmuted_warning_weight(class='form-control') }}</div>
+                    <div class="col-12 col-md-3">{{ site_health_form.ipam_component_cap.label(class='form-label') }}{{ site_health_form.ipam_component_cap(class='form-control') }}</div>
+                    <div class="col-12 col-md-4">{{ site_health_form.warning_threshold.label(class='form-label') }}{{ site_health_form.warning_threshold(class='form-control') }}</div>
+                    <div class="col-12 col-md-4">{{ site_health_form.elevated_threshold.label(class='form-label') }}{{ site_health_form.elevated_threshold(class='form-control') }}</div>
+                    <div class="col-12 col-md-4">{{ site_health_form.critical_threshold.label(class='form-label') }}{{ site_health_form.critical_threshold(class='form-control') }}</div>
+                  </div>
+                  <div class="mt-3">{{ site_health_form.submit(class='btn btn-primary') }}</div>
+                </form>
+              </div>
+            </details>
+
+            <details class="script-details settings-subsection mt-3">
               <summary><i class="bi bi-gear-wide-connected me-2"></i>Advanced SNMP Settings</summary>
               <div class="script-details-body">
                 <p class="small text-muted mb-3">Walk behavior and module settings for deeper SNMP discovery and MIB-based resolution.</p>
@@ -630,6 +658,14 @@
                             <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
                           </form>
                         {% endif %}
+                        <form
+                          method="post"
+                          action="{{ url_for('main.delete_ssh_host_key', host_key_id=host_key.id) }}"
+                          onsubmit="return confirm('Delete this SSH host key so it can be learned again?');"
+                        >
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <button type="submit" class="btn btn-sm btn-outline-secondary">Delete</button>
+                        </form>
                       </td>
                     </tr>
                   {% endfor %}

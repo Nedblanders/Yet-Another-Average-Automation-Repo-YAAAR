@@ -225,6 +225,13 @@
           </div>
           <div class="row g-3 mt-1">
             <div class="col-12 col-md-4">
+              {{ device_form.device_criticality.label(class="form-label") }}
+              {{ device_form.device_criticality(class="form-select") }}
+              {% if device_form.device_criticality.errors %}
+                <div class="text-danger small">{{ device_form.device_criticality.errors[0] }}</div>
+              {% endif %}
+            </div>
+            <div class="col-12 col-md-4">
               <label class="form-label" for="{{ device_form.alive_check_method.id }}">{{ device_form.alive_check_method.label.text }} <span class="text-danger">*</span></label>
               {{ device_form.alive_check_method(class="form-select", **{"data-alive-check": "true"}) }}
               {% if device_form.alive_check_method.errors %}

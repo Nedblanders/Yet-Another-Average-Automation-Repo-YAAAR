@@ -251,6 +251,9 @@ def _ensure_sqlite_schema() -> None:
     ensure_column("devices", "ssh_password_secret_id", "INTEGER")
     ensure_column("devices", "enrollment_source", "VARCHAR(16)")
     ensure_column("devices", "enrollment_completed", "BOOLEAN")
+    ensure_column("devices", "criticality", "INTEGER")
+    ensure_column("device_interfaces", "is_monitored", "BOOLEAN")
+    ensure_column("device_interfaces", "criticality", "INTEGER")
     ensure_column("scripts", "category", "VARCHAR(64)")
     ensure_column("scripts", "comments", "JSON")
     ensure_column("scripts", "created_at", "DATETIME")
@@ -263,6 +266,8 @@ def _ensure_sqlite_schema() -> None:
     ensure_column("poller_state", "last_ipam_scan_at", "DATETIME")
     ensure_column("ipam_networks", "site_id", "INTEGER")
     ensure_column("ipam_addresses", "auto_enroll_ping", "BOOLEAN")
+    ensure_column("ipam_addresses", "warning_muted_at", "DATETIME")
+    ensure_column("ipam_addresses", "warning_muted_by_id", "INTEGER")
     db.session.execute(
         text("UPDATE devices SET created_at = last_updated WHERE created_at IS NULL")
     )
@@ -288,6 +293,24 @@ def _ensure_sqlite_schema() -> None:
         text(
             "UPDATE devices SET script_execution_enabled = 0 "
             "WHERE script_execution_enabled IS NULL"
+        )
+    )
+    db.session.execute(
+        text(
+            "UPDATE devices SET criticality = 3 "
+            "WHERE criticality IS NULL OR criticality < 1 OR criticality > 5"
+        )
+    )
+    db.session.execute(
+        text(
+            "UPDATE device_interfaces SET is_monitored = 1 "
+            "WHERE is_monitored IS NULL"
+        )
+    )
+    db.session.execute(
+        text(
+            "UPDATE device_interfaces SET criticality = 3 "
+            "WHERE criticality IS NULL OR criticality < 1 OR criticality > 5"
         )
     )
     db.session.execute(

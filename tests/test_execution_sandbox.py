@@ -53,9 +53,11 @@ if "ping3" not in sys.modules:
     sys.modules["ping3"] = ping3_stub
 
 from yaar.execution_sandbox import (
+    ExecutionTarget,
     ExecutionValidationError,
     SandboxExecutionResult,
     SandboxExecutionRequest,
+    _run_cisco_wrapper_target,
     launch_sandbox_execution,
     normalize_commands,
     normalize_targets,
@@ -104,6 +106,90 @@ class ExecutionSandboxTests(unittest.TestCase):
             )
         mocked.assert_called_once()
         self.assertEqual(result, expected)
+
+    def test_wrapper_target_requires_host_key_when_approval_enabled(self) -> None:
+        target = ExecutionTarget(
+            host="192.0.2.10",
+            port=22,
+            username="tester",
+            password="secret",
+        )
+        result = _run_cisco_wrapper_target(
+            target=target,
+            commands=["show version"],
+            dry_run=True,
+            require_host_key_approval=True,
+            connect_timeout_seconds=1,
+            command_timeout_seconds=1,
+            output_handler=None,
+        )
+        self.assertFalse(bool(result.get("ok")))
+        self.assertIn("Approved SSH host key is required", str(result.get("error")))
+
+    def test_wrapper_target_ignores_host_key_when_approval_disabled(self) -> None:
+        class _FakeHostKeys:
+            def add(self, *args, **kwargs):
+                return None
+
+        class _FakeShell:
+            def close(self):
+                return None
+
+        class _FakeClient:
+            def __init__(self):
+                self.policy = None
+                self.host_keys = _FakeHostKeys()
+
+            def get_host_keys(self):
+                return self.host_keys
+
+            def set_missing_host_key_policy(self, policy):
+                self.policy = policy
+
+            def connect(self, *args, **kwargs):
+                return None
+
+            def invoke_shell(self, *args, **kwargs):
+                return _FakeShell()
+
+            def close(self):
+                return None
+
+        target = ExecutionTarget(
+            host="192.0.2.10",
+            port=22,
+            username="tester",
+            password="secret",
+            host_key_type="ssh-ed25519",
+            host_key_data="AAAAC3NzaC1lZDI1NTE5AAAAIGYq8Jj1lW4lVw4Wb1z0Xn5l5Vn9M2VfS7c9p3P3mQxQ",
+        )
+        fake_client = _FakeClient()
+        with mock.patch(
+            "yaar.execution_sandbox.paramiko.SSHClient",
+            return_value=fake_client,
+        ), mock.patch(
+            "yaar.execution_sandbox._decode_target_host_key",
+            return_value=("ssh-ed25519", mock.Mock()),
+        ), mock.patch(
+            "yaar.execution_sandbox.get_prompt_output",
+            return_value=(b"router#", None),
+        ), mock.patch(
+            "yaar.execution_sandbox.get_hostname",
+            return_value="router",
+        ):
+            result = _run_cisco_wrapper_target(
+                target=target,
+                commands=["show version"],
+                dry_run=True,
+                require_host_key_approval=False,
+                connect_timeout_seconds=1,
+                command_timeout_seconds=1,
+                output_handler=None,
+            )
+
+        self.assertTrue(bool(result.get("ok")))
+        self.assertIsNotNone(fake_client.policy)
+        self.assertEqual(fake_client.policy.__class__.__name__, "AutoAddPolicy")
 
 if __name__ == "__main__":
     unittest.main()

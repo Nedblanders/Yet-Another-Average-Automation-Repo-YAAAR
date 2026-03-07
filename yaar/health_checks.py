@@ -98,6 +98,7 @@ class MonitorSnapshot:
 @dataclass(frozen=True)
 class DevicePollSnapshot:
     device_id: int
+    hostname: str | None
     ip_address: str
     alive_check_method: str
     snmp_port: int
@@ -574,6 +575,12 @@ def _has_down_interfaces_from_db(device_id: int) -> bool:
     return (
         db.session.query(DeviceInterface.id)
         .filter(DeviceInterface.device_id == device_id)
+        .filter(
+            or_(
+                DeviceInterface.is_monitored.is_(True),
+                DeviceInterface.is_monitored.is_(None),
+            )
+        )
         .filter(DeviceInterface.oper_status.in_(_INTERFACE_DOWN_STATUSES))
         .filter(
             or_(
@@ -732,6 +739,10 @@ def _apply_interface_inventory(
             is_existing = True
             old_description = str(row.alias or row.descr or "").strip()
             old_status_label = _format_interface_status(row.oper_status)
+        if row.is_monitored is None:
+            row.is_monitored = True
+        if not isinstance(row.criticality, int) or row.criticality < 1 or row.criticality > 5:
+            row.criticality = 3
         updated[if_index] = row
         in_bps, out_bps, utilization_pct = _compute_interface_rates(row, info, now)
         if is_existing:
@@ -894,6 +905,67 @@ def _apply_routes(device_id: int, routes: list[RouteInfo]) -> None:
         device_route.if_index = route.if_index
         device_route.protocol = route.protocol
         db.session.add(device_route)
+
+
+def _mark_interfaces_unknown(device_id: int) -> int:
+    """
+    Immediately mark persisted interfaces as unknown after an SNMP poll failure.
+
+    Args:
+        device_id (int): Device identifier.
+
+    Returns:
+        int: Number of interface rows updated.
+    """
+    rows = cast(
+        list[DeviceInterface],
+        DeviceInterface.query.filter_by(device_id=device_id).all(),
+    )
+    if not rows:
+        return 0
+    now = datetime.utcnow()
+    updated_count = 0
+    for row in rows:
+        if row.admin_status is None and row.oper_status is None:
+            continue
+        old_status_label = _format_interface_status(row.oper_status)
+        row.admin_status = None
+        row.oper_status = None
+        row.in_bps = None
+        row.out_bps = None
+        row.utilization_pct = None
+        row.last_polled_at = now
+        sample = DeviceInterfaceSample()
+        sample.device_id = device_id
+        sample.interface_id = row.id
+        sample.if_index = row.if_index
+        sample.collected_at = now
+        sample.admin_status = None
+        sample.oper_status = None
+        db.session.add(sample)
+        if old_status_label != "Unknown":
+            record_device_change(
+                device_id,
+                f"interface_{row.if_index}_status",
+                old_status_label,
+                "Unknown",
+                "snmp",
+            )
+        updated_count += 1
+    return updated_count
+
+
+def mark_interfaces_unknown(device_id: int) -> int:
+    """
+    Public helper to mark all interfaces for a device as unknown.
+
+    Args:
+        device_id (int): Device identifier.
+
+    Returns:
+        int: Number of interface rows updated.
+    """
+    return _mark_interfaces_unknown(device_id)
 
 
 def _parse_ping_latency(output: str) -> float | None:
@@ -1167,6 +1239,7 @@ def build_poll_snapshot(device) -> DevicePollSnapshot:
 
     return DevicePollSnapshot(
         device_id=device.id,
+        hostname=device.hostname,
         ip_address=device.ip_address,
         alive_check_method=(device.alive_check_method or "ping").lower(),
         snmp_port=device.snmp_port or 161,
@@ -1178,6 +1251,16 @@ def build_poll_snapshot(device) -> DevicePollSnapshot:
         snmp_v3_priv_key=v3_priv_key,
         snmp_v3_priv_protocol=v3_priv_protocol,
         monitors=monitors,
+    )
+
+
+def _snapshot_log_context(snapshot: DevicePollSnapshot) -> str:
+    hostname = (snapshot.hostname or "").strip() or "n/a"
+    ip_address = (snapshot.ip_address or "").strip() or "n/a"
+    return (
+        f"device_id={snapshot.device_id} "
+        f"hostname={hostname} "
+        f"ip={ip_address}"
     )
 
 
@@ -1232,21 +1315,45 @@ def collect_device_poll(
     interfaces: dict[int, InterfaceInfo] | None = None
     routes: list[RouteInfo] | None = None
     snmp_diagnostics: list[str] = []
+    log_context = _snapshot_log_context(snapshot)
 
     if snmp_enabled:
         snmp_success = False
         snmp_version = (
             "v3" if snapshot.alive_check_method == "snmpv3" else "v2c"
         )
+        logger.debug(
+            "SNMP collection starting. %s version=%s timeout=%ss retries=%s monitors=%s",
+            log_context,
+            snmp_version,
+            snmp_timeout,
+            snmp_retries,
+            len(snapshot.monitors),
+        )
         if snapshot.snmp_community_error:
             error = snapshot.snmp_community_error
             snmp_diagnostics.append(error)
+            logger.warning(
+                "SNMP collection blocked before request. %s error=%s",
+                log_context,
+                error,
+            )
         elif snmp_version == "v2c" and not snapshot.snmp_community:
             error = "SNMP community not configured."
             snmp_diagnostics.append(error)
+            logger.warning(
+                "SNMP collection blocked before request. %s error=%s",
+                log_context,
+                error,
+            )
         elif snmp_version == "v3" and not snapshot.snmp_v3_user:
             error = "SNMPv3 user not configured."
             snmp_diagnostics.append(error)
+            logger.warning(
+                "SNMP collection blocked before request. %s error=%s",
+                log_context,
+                error,
+            )
         else:
             monitors = snapshot.monitors
             oids: dict[str, str] = dict(DEFAULT_OIDS)
@@ -1256,6 +1363,7 @@ def collect_device_poll(
                 oids[key] = monitor.oid
                 monitor_key_map[key] = monitor
 
+            request_started = time.monotonic()
             snmp_success, fetched_data, error = fetch_snmp_data(
                 snapshot.ip_address,
                 snapshot.snmp_community,
@@ -1273,9 +1381,36 @@ def collect_device_poll(
                 v3_priv_key=snapshot.snmp_v3_priv_key,
                 v3_priv_protocol=snapshot.snmp_v3_priv_protocol,
             )
+            request_duration_ms = int((time.monotonic() - request_started) * 1000)
             snmp_data = cast(dict[str, object], fetched_data)
+            logger.debug(
+                "SNMP request completed. %s success=%s duration_ms=%s error=%s keys=%s",
+                log_context,
+                snmp_success,
+                request_duration_ms,
+                error or "none",
+                len(snmp_data),
+            )
+            if snmp_success:
+                logger.debug(
+                    "SNMP request succeeded. %s",
+                    log_context,
+                )
+            elif error:
+                logger.warning(
+                    "SNMP request failed. %s error=%s",
+                    log_context,
+                    error,
+                )
+
+            display_map_obj = snmp_data.get("_display")
+            display_count = (
+                len(display_map_obj) if isinstance(display_map_obj, dict) else 0
+            )
             raw_mib_errors = snmp_data.pop("_mib_errors", None)
+            mib_error_count = 0
             if isinstance(raw_mib_errors, list):
+                mib_error_count = len(raw_mib_errors)
                 for item in raw_mib_errors:
                     text = str(item or "").strip()
                     if not text:
@@ -1283,6 +1418,12 @@ def collect_device_poll(
                     message = f"MIB decode: {text}"
                     if message not in snmp_diagnostics:
                         snmp_diagnostics.append(message)
+            logger.debug(
+                "SNMP MIB parsing completed. %s display_values=%s mib_errors=%s",
+                log_context,
+                display_count,
+                mib_error_count,
+            )
             if error:
                 snmp_diagnostics.append(error)
 
@@ -1297,13 +1438,11 @@ def collect_device_poll(
                     snmp_data["sysUpTime_ticks"] = uptime_ticks
                 if uptime_display:
                     snmp_data["sysUpTime_display"] = uptime_display
-                    display_map_obj = snmp_data.get("_display")
                     if isinstance(display_map_obj, dict):
                         display_map = cast(dict[str, object], display_map_obj)
                         display_map.setdefault("sysUpTime", uptime_display)
 
             monitored_values: dict[str, dict[str, object | None]] = {}
-            display_map_obj = snmp_data.get("_display")
             display_map: dict[str, str] = (
                 cast(dict[str, str], display_map_obj)
                 if isinstance(display_map_obj, dict)
@@ -1330,6 +1469,11 @@ def collect_device_poll(
 
             if monitored_values:
                 snmp_data["monitored"] = monitored_values
+            logger.debug(
+                "SNMP monitor parsing completed. %s monitor_values=%s",
+                log_context,
+                len(monitored_values),
+            )
 
             if "temperature_c" not in snmp_data:
                 for oid in temperature_oids or []:
@@ -1373,11 +1517,16 @@ def collect_device_poll(
                 )
                 if interface_ok:
                     interfaces = interface_map
+                    logger.debug(
+                        "SNMP interface discovery completed. %s interfaces=%s",
+                        log_context,
+                        len(interface_map),
+                    )
                 elif _inv_error:
                     snmp_diagnostics.append(f"Interface discovery failed: {_inv_error}")
                     logger.warning(
-                        "Interface discovery failed for %s: %s",
-                        snapshot.ip_address,
+                        "Interface discovery failed. %s error=%s",
+                        log_context,
                         _inv_error,
                     )
 
@@ -1400,13 +1549,24 @@ def collect_device_poll(
                     default_gateway = pick_default_gateway(routes_data)
                     if default_gateway:
                         snmp_data["default_gateway"] = default_gateway
+                    logger.debug(
+                        "SNMP route discovery completed. %s routes=%s",
+                        log_context,
+                        len(routes_data),
+                    )
                 elif route_error:
                     snmp_diagnostics.append(f"Route discovery failed: {route_error}")
                     logger.warning(
-                        "Route discovery failed for %s: %s",
-                        snapshot.ip_address,
+                        "Route discovery failed. %s error=%s",
+                        log_context,
                         route_error,
                     )
+        logger.debug(
+            "SNMP collection finished. %s success=%s diagnostics=%s",
+            log_context,
+            snmp_success,
+            len(snmp_diagnostics),
+        )
 
     return PollData(
         ping_success=ping_success,
@@ -1450,11 +1610,12 @@ def apply_device_poll_result(
     snmp_success = poll_data.snmp_success
 
     interface_down = False
-    if (device.alive_check_method or "ping").lower() in {"snmpv2", "snmpv3"}:
-        if poll_data.interfaces is not None:
-            interface_down = _has_down_interfaces_from_inventory(poll_data.interfaces)
-        else:
-            interface_down = _has_down_interfaces_from_db(device.id)
+    snmp_managed_device = (device.alive_check_method or "ping").lower() in {
+        "snmpv2",
+        "snmpv3",
+    }
+    if snmp_managed_device:
+        interface_down = _has_down_interfaces_from_db(device.id)
 
     status_ping_success = poll_data.ping_success
     status_ping_latency_ms = poll_data.ping_latency_ms
@@ -1494,6 +1655,11 @@ def apply_device_poll_result(
 
     if snmp_success and poll_data.interfaces is not None:
         _apply_interface_inventory(device.id, poll_data.interfaces)
+        if snmp_managed_device:
+            interface_down = _has_down_interfaces_from_db(device.id)
+    elif poll_data.snmp_enabled and update_fields:
+        mark_interfaces_unknown(device.id)
+        interface_down = False
 
     if snmp_success and poll_data.routes is not None:
         _apply_routes(device.id, poll_data.routes)

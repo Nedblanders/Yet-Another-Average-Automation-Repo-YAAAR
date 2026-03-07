@@ -209,6 +209,10 @@ def _ensure_executor(app, device_count: int) -> ThreadPoolExecutor:
 
 
 def _reset_executor() -> None:
+    _shutdown_executor(wait=False, cancel_futures=False)
+
+
+def _shutdown_executor(*, wait: bool, cancel_futures: bool) -> None:
     global _executor
     previous_executor = None
     with _executor_lock:
@@ -217,11 +221,11 @@ def _reset_executor() -> None:
     if not previous_executor:
         return
     try:
-        previous_executor.shutdown(wait=False, cancel_futures=False)
+        previous_executor.shutdown(wait=wait, cancel_futures=cancel_futures)
     except TypeError:
-        previous_executor.shutdown(wait=False)
+        previous_executor.shutdown(wait=wait)
     except Exception:
-        logger.exception("Failed to reset poller executor.")
+        logger.exception("Failed to shutdown poller executor.")
 
 
 def _get_poll_limits(app) -> tuple[int, int]:
@@ -329,6 +333,59 @@ def _device_active_count(device_id: int) -> int:
         return sum(1 for lock in task_locks.values() if lock.locked())
 
 
+def _active_task_count() -> int:
+    with _active_tasks_lock:
+        return _active_tasks
+
+
+def _poll_shutdown_timeout_seconds(app) -> float:
+    try:
+        configured = float(
+            app.config.get("POLLER_SHUTDOWN_TIMEOUT_SECONDS", 0) or 0
+        )
+    except (TypeError, ValueError):
+        configured = 0.0
+    if configured > 0:
+        return max(1.0, configured)
+    try:
+        timeout_seconds = float(app.config.get("SNMP_TIMEOUT_SECONDS", 1) or 1)
+    except (TypeError, ValueError):
+        timeout_seconds = 1.0
+    return max(1.0, timeout_seconds)
+
+
+def _recover_incomplete_jobs(app) -> tuple[int, int]:
+    """Requeue stale running jobs left behind by unclean shutdowns."""
+    now = datetime.utcnow()
+    with app.app_context():
+        with _db_write_lock:
+            stale_jobs = PollJob.query.filter_by(status="running").all()
+            if not stale_jobs:
+                return 0, 0
+            stale_job_ids = [int(job.id) for job in stale_jobs if job.id is not None]
+            for job in stale_jobs:
+                job.status = "queued"
+                job.started_at = None
+                job.scheduled_for = now
+
+            recovered_runs = []
+            if stale_job_ids:
+                recovered_runs = (
+                    PollJobRun.query.filter(
+                        PollJobRun.job_id.in_(stale_job_ids),
+                        PollJobRun.ended_at.is_(None),
+                    ).all()
+                )
+                for run in recovered_runs:
+                    run.ended_at = now
+                    run.success = False
+                    run.error = "Recovered on startup after unclean shutdown."
+            if not _commit_with_retry(app, "startup stale poll job recovery"):
+                db.session.rollback()
+                return 0, 0
+            return len(stale_jobs), len(recovered_runs)
+
+
 def enqueue_poll_job(
     app,
     device_id: int,
@@ -338,6 +395,13 @@ def enqueue_poll_job(
     scheduled_for: datetime | None = None,
     priority: int = 0,
 ) -> bool:
+    if _stop_event.is_set():
+        logger.debug(
+            "Skipping poll enqueue during shutdown. device_id=%s task=%s",
+            device_id,
+            task_key,
+        )
+        return False
     scheduled_for = scheduled_for or datetime.utcnow()
     with app.app_context():
         with _db_write_lock:
@@ -577,6 +641,8 @@ def _heartbeat_poller_runner(app, min_interval_seconds: int = 15) -> None:
 
 def _dispatch_due_jobs(app) -> None:
     with app.app_context():
+        if _stop_event.is_set():
+            return
         now = datetime.utcnow()
         global_max, per_device_max = _get_poll_limits(app)
         with _active_tasks_lock:
@@ -607,6 +673,8 @@ def _dispatch_due_jobs(app) -> None:
         }
 
         for job in jobs:
+            if _stop_event.is_set():
+                break
             if (
                 per_device_max > 0
                 and _device_active_count(job.device_id) >= per_device_max
@@ -629,6 +697,16 @@ def _dispatch_due_jobs(app) -> None:
                 continue
             run_id = _reserve_job(app, job.id)
             if run_id is None:
+                release_device_task_lock(lock)
+                continue
+            if _stop_event.is_set():
+                _mark_job_run_failed(
+                    app,
+                    job.id,
+                    int(run_id),
+                    job.task_key,
+                    "Poller shutdown requested before dispatch.",
+                )
                 release_device_task_lock(lock)
                 continue
             _submit_job_task(
@@ -665,6 +743,7 @@ def _reload_runtime_config(app) -> tuple[bool, str]:
         "POLL_MAX_WORKERS",
         "POLL_GLOBAL_MAX_CONCURRENCY",
         "POLL_PER_DEVICE_MAX_CONCURRENCY",
+        "POLLER_SHUTDOWN_TIMEOUT_SECONDS",
         "SNMP_SCHEDULER_ENABLED",
         "MAINTENANCE_WINDOW_START",
         "MAINTENANCE_WINDOW_END",
@@ -1103,6 +1182,21 @@ def start_snmp_scraper(app, force: bool = False) -> None:
     if not _should_start_scheduler(app, force=force):
         return
     global _scrape_thread, _ping_thread, _job_runner_thread
+    recovered_jobs, recovered_runs = _recover_incomplete_jobs(app)
+    if recovered_jobs:
+        logger.warning(
+            "Recovered stale poll jobs on startup. jobs=%s runs=%s",
+            recovered_jobs,
+            recovered_runs,
+        )
+    if _stop_event.is_set():
+        if any(
+            thread and thread.is_alive()
+            for thread in (_scrape_thread, _ping_thread, _job_runner_thread)
+        ):
+            logger.warning("Poller start ignored because shutdown is still in progress.")
+            return
+        _stop_event.clear()
     if not _scrape_thread or not _scrape_thread.is_alive():
         _scrape_thread = threading.Thread(
             target=_scrape_loop,
@@ -1127,6 +1221,63 @@ def start_snmp_scraper(app, force: bool = False) -> None:
             name="poll_job_runner",
         )
         _job_runner_thread.start()
+
+
+def stop_snmp_scraper(app, *, wait_timeout: float | None = None) -> bool:
+    global _scrape_thread, _ping_thread, _job_runner_thread
+
+    if wait_timeout is None:
+        timeout_seconds = _poll_shutdown_timeout_seconds(app)
+    else:
+        try:
+            timeout_seconds = max(0.0, float(wait_timeout))
+        except (TypeError, ValueError):
+            timeout_seconds = _poll_shutdown_timeout_seconds(app)
+    deadline = time.monotonic() + timeout_seconds
+    _stop_event.set()
+
+    # Cancel queued executor tasks immediately; in-flight work is allowed to finish.
+    _shutdown_executor(wait=False, cancel_futures=True)
+
+    while True:
+        active_count = _active_task_count()
+        if active_count <= 0:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "Poller shutdown timed out waiting for active jobs. active_jobs=%s",
+                active_count,
+            )
+            return False
+        time.sleep(min(0.1, remaining))
+
+    for thread_name, thread in (
+        ("poll_job_runner", _job_runner_thread),
+        ("ping_scraper", _ping_thread),
+        ("snmp_scraper", _scrape_thread),
+    ):
+        if not thread:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "Poller shutdown timed out before %s thread could stop.",
+                thread_name,
+            )
+            return False
+        thread.join(timeout=remaining)
+        if thread.is_alive():
+            logger.warning(
+                "Poller shutdown timed out waiting for %s thread.",
+                thread_name,
+            )
+            return False
+
+    _job_runner_thread = None
+    _ping_thread = None
+    _scrape_thread = None
+    return True
 
 
 def _scrape_loop(app) -> None:
@@ -1167,6 +1318,22 @@ def _walk_loop(app) -> None:
         _stop_event.wait(max(0, interval - elapsed))
 
 
+def _resolve_ping_cycle_status(device: Device, ping_status: str, ping_success: bool) -> str:
+    method = (device.alive_check_method or "ping").strip().lower()
+    if method not in {"snmpv2", "snmpv3"}:
+        return ping_status
+    current_status = (device.status or "Unknown").strip() or "Unknown"
+    if current_status == "Maintenance":
+        return "Maintenance"
+    if ping_success:
+        if ping_status == "Warning":
+            return "Warning"
+        if current_status in {"Online", "Warning"}:
+            return current_status
+        return "Warning"
+    return "Offline"
+
+
 def _execute_ping_task(app, device_id: int) -> None:
     device = Device.query.get(device_id)
     if not device:
@@ -1204,9 +1371,12 @@ def _execute_ping_task(app, device_id: int) -> None:
             ping_enabled=True,
             sample_type="ping",
         )
-        if (device.alive_check_method or "ping").lower() not in {"snmpv2", "snmpv3"}:
-            device.status = result.status
-            device.last_updated = datetime.utcnow()
+        device.status = _resolve_ping_cycle_status(
+            device,
+            result.status,
+            bool(poll_data.ping_success),
+        )
+        device.last_updated = datetime.utcnow()
         commit_ok = _commit_with_retry(app, "ping poll")
         if commit_ok:
             emit_device_update(device_id, "ping")
@@ -1217,7 +1387,12 @@ def _execute_snmp_task(app, device_id: int) -> None:
     if not device:
         db.session.rollback()
         return
-    logger.debug("SNMP poll starting for device %s.", device_id)
+    device_context = (
+        f"device_id={device_id} "
+        f"hostname={(device.hostname or '').strip() or 'n/a'} "
+        f"ip={(device.ip_address or '').strip() or 'n/a'}"
+    )
+    logger.debug("SNMP poll task starting. %s", device_context)
     snapshot = build_poll_snapshot(device)
     # Avoid holding a pooled DB connection during network I/O.
     db.session.remove()
@@ -1228,17 +1403,41 @@ def _execute_snmp_task(app, device_id: int) -> None:
     mib_dir = app.config.get("SNMP_MIB_DIR")
     mib_modules = app.config.get("SNMP_MIB_MODULES")
 
-    poll_data = collect_device_poll(
-        snapshot,
-        ping_enabled=False,
-        ping_timeout=ping_timeout,
-        snmp_timeout=snmp_timeout,
-        snmp_retries=snmp_retries,
-        temperature_oids=temperature_oids,
-        mib_dir=mib_dir,
-        mib_modules=mib_modules,
+    logger.debug(
+        "SNMP network poll starting. %s timeout=%ss retries=%s mib_dir=%s mib_modules=%s",
+        device_context,
+        snmp_timeout,
+        snmp_retries,
+        mib_dir or "n/a",
+        len(mib_modules or []),
+    )
+    poll_started = time.monotonic()
+    try:
+        poll_data = collect_device_poll(
+            snapshot,
+            ping_enabled=False,
+            ping_timeout=ping_timeout,
+            snmp_timeout=snmp_timeout,
+            snmp_retries=snmp_retries,
+            temperature_oids=temperature_oids,
+            mib_dir=mib_dir,
+            mib_modules=mib_modules,
+        )
+    except Exception:
+        logger.exception("SNMP network poll raised exception. %s", device_context)
+        raise
+    poll_duration_ms = int((time.monotonic() - poll_started) * 1000)
+    logger.debug(
+        "SNMP network poll completed. %s duration_ms=%s snmp_success=%s error=%s diagnostics=%s",
+        device_context,
+        poll_duration_ms,
+        poll_data.snmp_success,
+        poll_data.error or "none",
+        len(poll_data.snmp_diagnostics),
     )
 
+    logger.debug("SNMP DB write starting. %s", device_context)
+    commit_ok = False
     with _db_write_lock:
         device = Device.query.get(device_id)
         if not device:
@@ -1254,15 +1453,26 @@ def _execute_snmp_task(app, device_id: int) -> None:
         )
         device.status = result.status
         device.last_updated = datetime.utcnow()
-        if _commit_with_retry(app, "snmp poll"):
+        commit_ok = _commit_with_retry(app, f"snmp poll for device {device_id}")
+        if commit_ok:
             _set_last_snmp_poll(device_id, datetime.utcnow())
             emit_device_update(device_id, "snmp")
+    logger.debug(
+        "SNMP DB write finished. %s commit_ok=%s status=%s snmp_success=%s error=%s",
+        device_context,
+        commit_ok,
+        result.status,
+        result.snmp_success,
+        result.error or "none",
+    )
+    if not commit_ok:
+        logger.warning("SNMP DB write commit failed. %s", device_context)
     if result.snmp_success:
-        logger.debug("SNMP poll succeeded for device %s.", device_id)
+        logger.debug("SNMP poll succeeded. %s", device_context)
     else:
         logger.warning(
-            "SNMP poll failed for device %s: %s",
-            device_id,
+            "SNMP poll failed. %s error=%s",
+            device_context,
             result.error or "Unknown error",
         )
 
@@ -1306,7 +1516,7 @@ def _execute_walk_task(app, device_id: int) -> None:
 
 
 def run_ping_cycle(app) -> None:
-    if not app.config.get("SNMP_SCHEDULER_ENABLED", True):
+    if _stop_event.is_set() or not app.config.get("SNMP_SCHEDULER_ENABLED", True):
         return
     with app.app_context():
         device_ids = [
@@ -1322,18 +1532,22 @@ def run_ping_cycle(app) -> None:
 
     now = datetime.utcnow()
     for device_id in device_ids:
+        if _stop_event.is_set():
+            logger.info("Ping cycle interrupted by shutdown request.")
+            break
         enqueue_poll_job(
             app,
             device_id,
             "ping",
             "ping",
             scheduled_for=now,
+            priority=-10,
         )
 
 
 def run_scrape_cycle(app) -> None:
     global _last_maintenance_skip_log_key
-    if not app.config.get("SNMP_SCHEDULER_ENABLED", True):
+    if _stop_event.is_set() or not app.config.get("SNMP_SCHEDULER_ENABLED", True):
         return
     with app.app_context():
         snmp_interval_seconds = max(
@@ -1474,6 +1688,9 @@ def run_scrape_cycle(app) -> None:
     now = datetime.utcnow()
     enqueued = 0
     for device_id, method in device_rows:
+        if _stop_event.is_set():
+            logger.info("SNMP cycle interrupted by shutdown request.")
+            break
         if (method or "ping").lower() not in {"snmpv2", "snmpv3"}:
             continue
         last_polled = _get_last_snmp_poll(device_id)
@@ -1488,6 +1705,7 @@ def run_scrape_cycle(app) -> None:
             "snmp",
             "snmp",
             scheduled_for=now,
+            priority=10,
         )
         enqueued += 1
 
@@ -1512,6 +1730,8 @@ def run_walk_cycle(app) -> None:
 
 
 def run_ipam_scan_cycle(app) -> None:
+    if _stop_event.is_set():
+        return
     interval_seconds = max(60, int(app.config.get("IPAM_SCAN_INTERVAL_SECONDS", 3600)))
     timeout_seconds = max(
         2.0,
@@ -1548,6 +1768,9 @@ def run_ipam_scan_cycle(app) -> None:
     scanned_hosts_total = 0
     warnings_total = 0
     for network_id in network_ids:
+        if _stop_event.is_set():
+            logger.info("IPAM scan cycle interrupted by shutdown request.")
+            break
         with app.app_context():
             network = IpamNetwork.query.get(network_id)
             if not network:
