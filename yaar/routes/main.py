@@ -383,6 +383,11 @@ def index():
     return render_template("index.html", **_build_dashboard_data())
 
 
+@bp.route("/site_overview")
+def site_overview():
+    return render_template("site_overview.html", **_build_dashboard_data())
+
+
 @bp.route("/api/dashboard")
 def dashboard_data():
     return jsonify(_build_dashboard_data())

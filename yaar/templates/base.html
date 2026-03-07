@@ -106,10 +106,22 @@
                                 <i class="bi bi-table me-2"></i>Device Manager
                             </a>
                         </li>
-                        <li class="nav-item">
-                            <a href="{{ url_for('main.site_manager') }}" class="nav-link">
-                                <i class="bi bi-diagram-3 me-2"></i>Site Manager
+                        <li class="nav-item dropdown">
+                            <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                                <i class="bi bi-diagram-3 me-2"></i>Sites
                             </a>
+                            <ul class="dropdown-menu dropdown-menu-dark">
+                                <li>
+                                    <a href="{{ url_for('main.site_overview') }}" class="dropdown-item">
+                                        <i class="bi bi-bar-chart-line me-2"></i>Site Overview
+                                    </a>
+                                </li>
+                                <li>
+                                    <a href="{{ url_for('main.site_manager') }}" class="dropdown-item">
+                                        <i class="bi bi-diagram-3 me-2"></i>Site Manager
+                                    </a>
+                                </li>
+                            </ul>
                         </li>
                         <li class="nav-item">
                             <a href="{{ url_for('main.notifications') }}" class="nav-link d-flex align-items-center">
@@ -224,8 +236,21 @@
                                         <i class="fs-4 bi-table"></i> <span class="ms-1 d-none d-sm-inline menu-label">Device Manager</span></a>
                                 </li>
                                 <li>
-                                    <a href="{{ url_for('main.site_manager') }}" class="nav-link px-0 align-middle text-white">
-                                        <i class="fs-4 bi-diagram-3"></i> <span class="ms-1 d-none d-sm-inline menu-label">Site Manager</span></a>
+                                    <a href="#submenu3" data-bs-toggle="collapse" class="nav-link px-0 align-middle text-white">
+                                        <i class="fs-4 bi-diagram-3"></i> <span class="ms-1 d-none d-sm-inline menu-label">Sites</span>
+                                    </a>
+                                    <ul class="collapse nav flex-column ms-1" id="submenu3" data-bs-parent="#menu">
+                                        <li>
+                                            <a href="{{ url_for('main.site_overview') }}" class="nav-link px-0 text-white">
+                                                <i class="fs-5 bi bi-bar-chart-line"></i><span class="ms-2 d-none d-sm-inline menu-label">Site Overview</span>
+                                            </a>
+                                        </li>
+                                        <li>
+                                            <a href="{{ url_for('main.site_manager') }}" class="nav-link px-0 text-white">
+                                                <i class="fs-5 bi bi-diagram-3"></i><span class="ms-2 d-none d-sm-inline menu-label">Site Manager</span>
+                                            </a>
+                                        </li>
+                                    </ul>
                                 </li>
                                 <li>
                                     <a href="{{ url_for('main.notifications') }}" class="nav-link px-0 align-middle text-white nav-notification">
@@ -237,22 +262,30 @@
                                 </li>
                             </ul>
                             <hr>
-                            <div class="dropdown dropup pb-4">
-                                <button class="btn d-flex align-items-center text-white text-decoration-none dropdown-toggle p-0 border-0 bg-transparent" id="dropdownUser1" data-bs-toggle="dropdown" aria-expanded="false" type="button" data-dropdown-fallback>
-                                    <img src="{{ profile_image_url(current_user.profile_image if current_user.is_authenticated else None) }}" alt="Profile Icon" width="30" height="30" class="rounded-circle me-2"><span class="d-none d-sm-inline mx-1 menu-label">{% if current_user.is_authenticated %}{{ current_user.username|title }}{% endif %}</span>
+                            <div class="dropdown dropup pb-4 sidebar-account">
+                                <button class="btn d-flex align-items-center text-white text-decoration-none dropdown-toggle border-0 sidebar-account-toggle" id="dropdownUser1" data-bs-toggle="dropdown" aria-expanded="false" type="button" data-dropdown-fallback>
+                                    <img src="{{ profile_image_url(current_user.profile_image if current_user.is_authenticated else None) }}" alt="Profile Icon" width="30" height="30" class="rounded-circle me-2 sidebar-account-avatar">
+                                    <span class="d-none d-sm-inline mx-1 menu-label sidebar-account-name">{% if current_user.is_authenticated %}{{ current_user.username|title }}{% else %}Account{% endif %}</span>
+                                    <span class="sidebar-account-flyout-label" aria-hidden="true">{% if current_user.is_authenticated %}{{ current_user.username|title }}{% else %}Account{% endif %}</span>
                                 </button>
-                                <ul class="dropdown-menu dropdown-menu-dark text-small shadow" aria-labelledby="dropdownUser1">                                   
+                                <ul class="dropdown-menu dropdown-menu-dark text-small shadow sidebar-account-menu" aria-labelledby="dropdownUser1">                                   
                                     <li>
-                                        <a class="dropdown-item" href="{{ url_for('main.settings') }}">Settings</a>
+                                        <a class="dropdown-item sidebar-account-item" href="{{ url_for('main.settings') }}">
+                                            <i class="bi bi-sliders2-vertical"></i><span>Settings</span>
+                                        </a>
                                     </li>
                                     <li>
-                                        <a class="dropdown-item" href="{{ url_for('main.profile') }}">Profile</a>
+                                        <a class="dropdown-item sidebar-account-item" href="{{ url_for('main.profile') }}">
+                                            <i class="bi bi-person-circle"></i><span>Profile</span>
+                                        </a>
                                     </li>
                                     <li>
                                         <hr class="dropdown-divider">
                                     </li>
                                     <li>
-                                        <a class="dropdown-item" href="{{ url_for('main.logout') }}">Sign out</a>
+                                        <a class="dropdown-item sidebar-account-item" href="{{ url_for('main.logout') }}">
+                                            <i class="bi bi-box-arrow-right"></i><span>Sign out</span>
+                                        </a>
                                     </li>
                                 </ul>
                             </div>
@@ -272,6 +305,7 @@
         <script nonce="{{ csp_nonce }}">
             const sidebarToggle = document.getElementById("sidebarToggle");
             const layout = document.getElementById("layout");
+            const sidebarStateKey = "yaar.sidebarCollapsed";
             const setSidebarWidth = () => {
                 if (!layout) {
                     return;
@@ -284,15 +318,103 @@
                     : styles.getPropertyValue("--sidebar-width");
                 root.style.setProperty("--sidebar-effective-width", width.trim());
             };
+
+            const getStoredSidebarState = () => {
+                try {
+                    return window.localStorage.getItem(sidebarStateKey);
+                } catch (error) {
+                    return null;
+                }
+            };
+
+            const storeSidebarState = (isCollapsed) => {
+                try {
+                    window.localStorage.setItem(sidebarStateKey, isCollapsed ? "1" : "0");
+                } catch (error) {
+                    // Ignore storage failures (e.g. private mode restrictions).
+                }
+            };
+
+            if (layout) {
+                const storedSidebarState = getStoredSidebarState();
+                if (storedSidebarState === "1") {
+                    layout.classList.add("sidebar-state-restoring");
+                    layout.classList.add("sidebar-collapsed");
+                } else if (storedSidebarState === "0") {
+                    layout.classList.remove("sidebar-collapsed");
+                }
+            }
+
             if (sidebarToggle && layout) {
                 setSidebarWidth();
                 sidebarToggle.addEventListener("click", () => {
                     layout.classList.toggle("sidebar-collapsed");
+                    storeSidebarState(layout.classList.contains("sidebar-collapsed"));
                     setSidebarWidth();
                 });
             } else if (layout) {
                 setSidebarWidth();
             }
+
+            if (layout && layout.classList.contains("sidebar-state-restoring")) {
+                window.requestAnimationFrame(() => {
+                    window.requestAnimationFrame(() => {
+                        layout.classList.remove("sidebar-state-restoring");
+                    });
+                });
+            }
+
+            const normalizePath = (path) => {
+                if (!path) {
+                    return "/";
+                }
+                const trimmedPath = path.replace(/\/+$/, "");
+                return trimmedPath || "/";
+            };
+
+            const currentPath = normalizePath(window.location.pathname);
+            const sidebarLinks = document.querySelectorAll("#menu a.nav-link[href]");
+            sidebarLinks.forEach((link) => {
+                const labelElement = link.querySelector(".menu-label");
+                if (labelElement) {
+                    const labelText = labelElement.textContent.replace(/\s+/g, " ").trim();
+                    if (labelText) {
+                        link.dataset.navLabel = labelText;
+                        if (!link.getAttribute("aria-label")) {
+                            link.setAttribute("aria-label", labelText);
+                        }
+                    }
+                }
+
+                const href = link.getAttribute("href");
+                if (!href || href.startsWith("#")) {
+                    return;
+                }
+
+                let linkPath = "";
+                try {
+                    linkPath = normalizePath(new URL(href, window.location.origin).pathname);
+                } catch (error) {
+                    return;
+                }
+
+                if (linkPath !== currentPath) {
+                    return;
+                }
+
+                link.classList.add("is-current");
+                const parentCollapse = link.closest(".collapse");
+                if (!parentCollapse) {
+                    return;
+                }
+
+                parentCollapse.classList.add("show");
+                const parentToggle = parentCollapse.previousElementSibling;
+                if (parentToggle && parentToggle.matches("[data-bs-toggle='collapse']")) {
+                    parentToggle.classList.add("is-current-parent");
+                    parentToggle.setAttribute("aria-expanded", "true");
+                }
+            });
 
             const dropdownToggles = document.querySelectorAll("[data-dropdown-fallback]");
             dropdownToggles.forEach((toggle) => {

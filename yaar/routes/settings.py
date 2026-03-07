@@ -1208,6 +1208,9 @@ def settings():
     database_exists = bool(database_path and database_path.exists())
     database_size = database_path.stat().st_size if database_exists else None
     database_backups = _list_database_backups(limit=10)
+    from yaar.routes.main import _build_dashboard_data
+
+    dashboard = _build_dashboard_data()
 
     return render_template(
         "settings.html",
@@ -1241,6 +1244,7 @@ def settings():
         database_exists=database_exists,
         database_size_display=_format_bytes(database_size),
         database_backups=database_backups,
+        dashboard=dashboard,
         latest_poller_command=poller_status.get("latest_poller_command"),
         poller_state=poller_status.get("poller_state"),
         poller_runtime_status=poller_status.get("poller_runtime_status"),

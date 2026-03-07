@@ -1,0 +1,328 @@
+{% extends 'base.html' %}
+{% block title %}Site Overview{% endblock %}
+
+{% block main %}
+  {% set status_order = ['Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'] %}
+  {% set status_meta = {
+    'Online': {'icon': 'bi-check-circle-fill', 'class': 'status-online'},
+    'Warning': {'icon': 'bi-exclamation-triangle-fill', 'class': 'status-warning'},
+    'Offline': {'icon': 'bi-x-circle-fill', 'class': 'status-offline'},
+    'Maintenance': {'icon': 'bi-tools', 'class': 'status-maintenance'},
+    'Unknown': {'icon': 'bi-question-circle-fill', 'class': 'status-unknown'},
+  } %}
+  {% macro device_table(devices, status_meta, empty_text) %}
+    <div class="hover-panel-body">
+      {% if devices %}
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="small text-muted">
+            <tr>
+              <th class="text-center">State</th>
+              <th>Device</th>
+              <th>IP</th>
+              <th class="text-end">Open</th>
+            </tr>
+          </thead>
+          <tbody class="small">
+            {% for device in devices %}
+              {% set meta = status_meta.get(device.status, status_meta['Unknown']) %}
+              <tr>
+                <td class="text-center text-muted"><i class="bi {{ meta.icon }}"></i></td>
+                <td>{{ device.name }}</td>
+                <td class="text-muted">{{ device.ip_address }}</td>
+                <td class="text-end">
+                  <a class="text-decoration-none" href="{{ device.detail_url }}">View</a>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <div class="hover-panel-empty">{{ empty_text }}</div>
+      {% endif %}
+    </div>
+  {% endmacro %}
+
+  <div class="container py-4 dashboard-shell" id="site-overview-shell" data-dashboard-url="{{ url_for('main.dashboard_data') }}">
+    <section class="dashboard-section">
+      <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+        <div>
+          <h3 class="mb-1">Sites Overview</h3>
+          <p class="text-muted mb-0">Device health snapshot per site.</p>
+        </div>
+        <div class="text-muted small">Sites tracked: <span id="site-count">{{ site_count }}</span></div>
+      </div>
+      <div class="row g-4 site-manager-grid" id="site-overview-list">
+        {% if site_overview %}
+          {% for entry in site_overview %}
+            <div class="col-12 col-xl-6">
+              <section class="site-board site-board--summary">
+                <div class="site-board-header">
+                  <div>
+                    <h2 class="h5 mb-1">{{ entry.site.name }}</h2>
+                    <div class="text-muted small">
+                      {{ entry.site.location or 'Location not set' }}
+                      {% if entry.site.address %}
+                        <span class="text-muted">| {{ entry.site.address }}</span>
+                      {% endif %}
+                    </div>
+                  </div>
+                  <div class="site-pill site-pill-total">
+                    <div class="site-pill-label">Devices</div>
+                    <div class="site-pill-value">{{ entry.device_count }}</div>
+                  </div>
+                </div>
+                <div class="site-health-grid mt-3">
+                  <div class="status-pill status-neutral" data-status="All" tabindex="0">
+                    <div class="status-pill-icon"><i class="bi bi-hdd-network"></i></div>
+                    <div class="status-pill-body">
+                      <div class="status-pill-label">All devices</div>
+                      <div class="status-pill-count">{{ entry.device_count }}</div>
+                    </div>
+                    <div class="hover-panel hover-panel--wide">
+                      <div class="hover-panel-header">Devices at {{ entry.site.name }}</div>
+                      {{ device_table(entry.devices, status_meta, 'No devices in this site yet.') }}
+                    </div>
+                  </div>
+                  {% for status in status_order %}
+                    {% set meta = status_meta[status] %}
+                    <div class="status-pill {{ meta.class }}" data-status="{{ status }}" tabindex="0">
+                      <div class="status-pill-icon"><i class="bi {{ meta.icon }}"></i></div>
+                      <div class="status-pill-body">
+                        <div class="status-pill-label">{{ status }}</div>
+                        <div class="status-pill-count">{{ entry.status_counts[status] }}</div>
+                      </div>
+                      <div class="hover-panel">
+                        <div class="hover-panel-header">{{ status }} devices at {{ entry.site.name }}</div>
+                        {{ device_table(entry.status_devices[status], status_meta, 'No devices in this state.') }}
+                      </div>
+                    </div>
+                  {% endfor %}
+                </div>
+              </section>
+            </div>
+          {% endfor %}
+        {% else %}
+          <div class="col-12 text-muted">No sites configured yet.</div>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+{% endblock %}
+
+{% block code %}
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
+  <script nonce="{{ csp_nonce }}">
+    (() => {
+      const shell = document.getElementById("site-overview-shell");
+      if (!shell) {
+        return;
+      }
+      const dashboardUrl = shell.dataset.dashboardUrl;
+      if (!dashboardUrl) {
+        return;
+      }
+
+      const statusOrder = ["Online", "Warning", "Offline", "Maintenance", "Unknown"];
+      const statusMeta = {
+        Online: { icon: "bi-check-circle-fill", className: "status-online" },
+        Warning: { icon: "bi-exclamation-triangle-fill", className: "status-warning" },
+        Offline: { icon: "bi-x-circle-fill", className: "status-offline" },
+        Maintenance: { icon: "bi-tools", className: "status-maintenance" },
+        Unknown: { icon: "bi-question-circle-fill", className: "status-unknown" },
+      };
+
+      const escapeHtml = (value) => {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      };
+
+      const buildDeviceTable = (devices, emptyText) => {
+        if (!devices || devices.length === 0) {
+          return `<div class="hover-panel-empty">${escapeHtml(emptyText)}</div>`;
+        }
+        const rows = devices
+          .map((device) => {
+            const meta = statusMeta[device.status] || statusMeta.Unknown;
+            return `
+              <tr>
+                <td class="text-center text-muted"><i class="bi ${meta.icon}"></i></td>
+                <td>${escapeHtml(device.name)}</td>
+                <td class="text-muted">${escapeHtml(device.ip_address)}</td>
+                <td class="text-end"><a class="text-decoration-none" href="${escapeHtml(device.detail_url)}">View</a></td>
+              </tr>
+            `;
+          })
+          .join("");
+        return `
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small text-muted">
+              <tr>
+                <th class="text-center">State</th>
+                <th>Device</th>
+                <th>IP</th>
+                <th class="text-end">Open</th>
+              </tr>
+            </thead>
+            <tbody class="small">${rows}</tbody>
+          </table>
+        `;
+      };
+
+      const buildHoverPanel = (title, devices, emptyText, wide = false) => {
+        const panelClass = wide ? "hover-panel hover-panel--wide" : "hover-panel";
+        return `
+          <div class="${panelClass}">
+            <div class="hover-panel-header">${escapeHtml(title)}</div>
+            <div class="hover-panel-body">
+              ${buildDeviceTable(devices, emptyText)}
+            </div>
+          </div>
+        `;
+      };
+
+      const buildStatusPill = (status, count, devices, title, label, wide = false) => {
+        const meta = statusMeta[status] || statusMeta.Unknown;
+        return `
+          <div class="status-pill ${meta.className}" data-status="${escapeHtml(status)}" tabindex="0">
+            <div class="status-pill-icon"><i class="bi ${meta.icon}"></i></div>
+            <div class="status-pill-body">
+              <div class="status-pill-label">${escapeHtml(label ?? status)}</div>
+              <div class="status-pill-count">${count ?? 0}</div>
+            </div>
+            ${buildHoverPanel(title, devices, "No devices in this state.", wide)}
+          </div>
+        `;
+      };
+
+      const buildTotalPill = (count, devices, siteName) => {
+        return `
+          <div class="status-pill status-neutral" data-status="All" tabindex="0">
+            <div class="status-pill-icon"><i class="bi bi-hdd-network"></i></div>
+            <div class="status-pill-body">
+              <div class="status-pill-label">All devices</div>
+              <div class="status-pill-count">${count ?? 0}</div>
+            </div>
+            ${buildHoverPanel(`Devices at ${siteName}`, devices, "No devices in this site yet.", true)}
+          </div>
+        `;
+      };
+
+      const shouldAlignLeft = (pill, panel) => {
+        if (window.matchMedia("(max-width: 991.98px)").matches) {
+          return false;
+        }
+        const rect = pill.getBoundingClientRect();
+        const panelWidth = panel.offsetWidth || 320;
+        const rightLimit = window.innerWidth - 16;
+        return rect.left + panelWidth > rightLimit;
+      };
+
+      const alignHoverPanel = (event) => {
+        const pill = event.target.closest(".status-pill");
+        if (!pill || !shell.contains(pill)) {
+          return;
+        }
+        const panel = pill.querySelector(".hover-panel");
+        if (!panel) {
+          return;
+        }
+        panel.classList.remove("hover-panel--left");
+        if (shouldAlignLeft(pill, panel)) {
+          panel.classList.add("hover-panel--left");
+        }
+      };
+
+      const setText = (id, value) => {
+        const target = document.getElementById(id);
+        if (target) {
+          target.textContent = value ?? "";
+        }
+      };
+
+      const renderSites = (data) => {
+        const container = document.getElementById("site-overview-list");
+        if (!container) {
+          return;
+        }
+        const sites = data.site_overview || [];
+        if (sites.length === 0) {
+          container.innerHTML = '<div class="col-12 text-muted">No sites configured yet.</div>';
+          return;
+        }
+        const html = sites
+          .map((entry) => {
+            const site = entry.site || {};
+            const locationParts = [];
+            if (site.location) {
+              locationParts.push(site.location);
+            }
+            if (site.address) {
+              locationParts.push(site.address);
+            }
+            const locationLine = locationParts.length ? locationParts.join(" | ") : "Location not set";
+            const totalPill = buildTotalPill(entry.device_count ?? 0, entry.devices || [], site.name || "Site");
+            const statusPills = statusOrder
+              .map((status) => {
+                const deviceList = entry.status_devices ? entry.status_devices[status] || [] : [];
+                const title = `${status} devices at ${site.name || "Site"}`;
+                return buildStatusPill(status, entry.status_counts?.[status] ?? 0, deviceList, title);
+              })
+              .join("");
+            return `
+              <div class="col-12 col-xl-6">
+                <section class="site-board site-board--summary">
+                  <div class="site-board-header">
+                    <div>
+                      <h2 class="h5 mb-1">${escapeHtml(site.name ?? "Unnamed Site")}</h2>
+                      <div class="text-muted small">${escapeHtml(locationLine)}</div>
+                    </div>
+                    <div class="site-pill site-pill-total">
+                      <div class="site-pill-label">Devices</div>
+                      <div class="site-pill-value">${entry.device_count ?? 0}</div>
+                    </div>
+                  </div>
+                  <div class="site-health-grid mt-3">
+                    ${totalPill}
+                    ${statusPills}
+                  </div>
+                </section>
+              </div>
+            `;
+          })
+          .join("");
+        container.innerHTML = html;
+      };
+
+      const refreshOverview = async () => {
+        try {
+          const response = await fetch(dashboardUrl, { headers: { Accept: "application/json" } });
+          if (!response.ok) {
+            return;
+          }
+          const data = await response.json();
+          setText("site-count", data.site_count ?? 0);
+          renderSites(data);
+        } catch (error) {
+          return;
+        }
+      };
+
+      refreshOverview();
+      if (window.io) {
+        const socket = io();
+        socket.on("dashboard_update", () => {
+          if (document.hidden) {
+            return;
+          }
+          refreshOverview();
+        });
+      }
+      shell.addEventListener("mouseover", alignHoverPanel);
+      shell.addEventListener("focusin", alignHoverPanel);
+    })();
+  </script>
+{% endblock %}
