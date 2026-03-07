@@ -10,6 +10,25 @@
         </div>
       {% endif %}
     </div>
+    {% if poller_stale_device_count > 0 %}
+      <div class="alert alert-warning">
+        <strong>Poller stale-device safeguard active.</strong>
+        {{ poller_stale_device_count }} device(s) exceeded one poll window without updates while the poller was degraded. Device status was forced to Warning and interface status was set to Unknown.
+        {% if poller_issue_summary %}
+          <div class="small mt-1">{{ poller_issue_summary }}</div>
+        {% endif %}
+        {% if poller_stale_device_names %}
+          {% set stale_names = poller_stale_device_names[:8] %}
+          <div class="small mt-1">
+            Affected: {{ stale_names|join(', ') }}{% if poller_stale_device_count > (stale_names|length) %} and {{ poller_stale_device_count - (stale_names|length) }} more{% endif %}.
+          </div>
+        {% endif %}
+      </div>
+    {% elif poller_issue %}
+      <div class="alert alert-warning text-center">
+        Poller health issue detected. {{ poller_issue_summary or "Polling loops or queue health is degraded." }}
+      </div>
+    {% endif %}
 
     <section class="dashboard-hero">
       <div class="dashboard-hero-inner">
@@ -44,7 +63,7 @@
             <header class="workflow-card-header">
               <span class="workflow-card-icon"><i class="bi bi-bezier2"></i></span>
               <div>
-                <h4 class="workflow-card-title mb-1">Design</h4>
+                <h4 class="workflow-card-title mb-1">Configure</h4>
                 <p class="workflow-card-copy mb-0">Plan addressing, structure sites, and define configuration intent.</p>
               </div>
             </header>

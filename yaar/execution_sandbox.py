@@ -228,30 +228,29 @@ def _run_cisco_wrapper_target(
         }
 
     client = paramiko.SSHClient()
-    client.load_system_host_keys()
     decoded_host_key = _decode_target_host_key(target)
-    if decoded_host_key:
+    if require_host_key_approval:
+        if not decoded_host_key:
+            return {
+                "ok": False,
+                "host": host,
+                "port": port,
+                "hostname": display_host,
+                "error": "Approved SSH host key is required for execution.",
+                "commands": command_outputs,
+                "message": "Host key validation failed.",
+            }
         key_type, key_value = decoded_host_key
         host_key_name = host if port == 22 else f"[{host}]:{port}"
         client.get_host_keys().add(host_key_name, key_type, key_value)
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
-    elif require_host_key_approval:
-        return {
-            "ok": False,
-            "host": host,
-            "port": port,
-            "hostname": display_host,
-            "error": "Approved SSH host key is required for execution.",
-            "commands": command_outputs,
-            "message": "Host key validation failed.",
-        }
     else:
-        # Approval enforcement disabled: trust on first use for this session.
+        # Host-key approval enforcement disabled: always bypass host-key checks.
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         _safe_emit_output(
             output_handler,
             "stdout",
-            f"[host-key] trusting first-seen key for {host}:{port}",
+            f"[host-key] validation disabled for {host}:{port}",
         )
     shell: paramiko.Channel | None = None
 

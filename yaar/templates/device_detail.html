@@ -350,6 +350,8 @@
             <thead class="table-dark">
               <tr>
                 <th>Status</th>
+                <th>Managed</th>
+                <th>Criticality</th>
                 <th>Interface</th>
                 <th>Description</th>
                 <th>Speed</th>
@@ -378,6 +380,14 @@
                       {% endif %}
                       {{ iface.status_label }}
                     </td>
+                    <td>
+                      {% if iface.is_monitored %}
+                        <span class="badge text-bg-success">Yes</span>
+                      {% else %}
+                        <span class="badge text-bg-secondary">No</span>
+                      {% endif %}
+                    </td>
+                    <td>{{ iface.criticality }}</td>
                     <td>{{ iface.name }}</td>
                     <td>{{ iface.description }}</td>
                     <td>{{ iface.speed }}</td>
@@ -396,8 +406,29 @@
                     </td>
                   </tr>
                   <tr id="interfaceDetail{{ loop.index0 }}" class="d-none" data-interface-detail>
-                    <td colspan="7">
+                    <td colspan="9">
                       <div class="interface-detail-content">
+                        <form method="post" action="{{ iface.monitoring_url }}" class="row g-2 align-items-end mb-3">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <div class="col-12 col-md-4">
+                            <label class="form-label form-label-sm mb-1">Managed</label>
+                            <select class="form-select form-select-sm" name="is_monitored">
+                              <option value="1" {% if iface.is_monitored %}selected{% endif %}>Yes</option>
+                              <option value="0" {% if not iface.is_monitored %}selected{% endif %}>No</option>
+                            </select>
+                          </div>
+                          <div class="col-12 col-md-4">
+                            <label class="form-label form-label-sm mb-1">Criticality</label>
+                            <select class="form-select form-select-sm" name="criticality">
+                              {% for level in [1, 2, 3, 4, 5] %}
+                                <option value="{{ level }}" {% if iface.criticality == level %}selected{% endif %}>{{ level }}</option>
+                              {% endfor %}
+                            </select>
+                          </div>
+                          <div class="col-12 col-md-4 d-grid d-md-flex justify-content-md-end">
+                            <button type="submit" class="btn btn-sm btn-outline-primary">Save monitoring</button>
+                          </div>
+                        </form>
                         <div class="row g-2">
                           {% for metric in iface.metrics %}
                             <div class="col-12 col-md-6 col-xl-4">
@@ -417,7 +448,7 @@
                 {% endfor %}
               {% else %}
                 <tr id="interfaceEmptyRow">
-                  <td colspan="7" class="text-muted">No interface data available yet.</td>
+                  <td colspan="9" class="text-muted">No interface data available yet.</td>
                 </tr>
               {% endif %}
             </tbody>

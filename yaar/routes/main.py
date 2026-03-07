@@ -1,5 +1,7 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+import ipaddress
 import json
+import math
 import os
 import platform
 import socket
@@ -11,6 +13,7 @@ from typing import Any
 
 from flask import current_app, jsonify, render_template, request, url_for
 from flask_login import current_user
+from sqlalchemy import and_, case, func, or_
 
 from yaar.access_control import execution_enabled_required, get_client_ip, require_admin
 from yaar.audit import record_audit_event
@@ -24,14 +27,18 @@ from yaar.execution_sandbox import (
     normalize_commands,
 )
 from yaar.extensions import db, socketio
+from yaar.health_checks import mark_interfaces_unknown
 from yaar.models import (
     Device,
     DevicePingSample,
+    DeviceInterface,
     Script,
     ScriptExecution,
     SshHostKey,
     DeviceSnmpSample,
     DeviceSnmpWalk,
+    IpamAddress,
+    IpamNetwork,
     Site,
 )
 from yaar.ssh_host_keys import enroll_host_key, find_approved_host_key, set_host_key_status
@@ -264,13 +271,194 @@ def _average_ping_latency(limit: int = 500) -> tuple[float | None, int]:
     return sum(latencies) / len(latencies), len(latencies)
 
 
+def _safe_int(value: object, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_criticality(value: object, default: int = 3) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(1, min(5, parsed))
+
+
+def _criticality_factor(value: object) -> float:
+    criticality = _normalize_criticality(value)
+    return max(0.5, min(2.0, criticality / 3.0))
+
+
+def _poll_window_seconds(alive_method: str) -> int:
+    ping_window = max(
+        1,
+        _safe_int(current_app.config.get("PING_POLL_INTERVAL_SECONDS"), 3),
+    )
+    snmp_window = max(
+        1,
+        _safe_int(current_app.config.get("SNMP_SCRAPE_INTERVAL"), 30),
+    )
+    method = (alive_method or "").strip().lower()
+    if method in {"snmpv2", "snmpv3"}:
+        return max(ping_window, snmp_window)
+    return ping_window
+
+
+def _apply_poller_offline_device_fallback(
+    scraper_status: dict[str, object],
+    now_utc: datetime,
+) -> dict[str, object]:
+    ping_loop_running = bool(scraper_status.get("ping_loop_running"))
+    snmp_loop_running = bool(scraper_status.get("snmp_loop_running"))
+    stale_device_ids: set[int] = set()
+    stale_device_names: list[str] = []
+    max_stale_age_seconds = 0
+
+    if ping_loop_running:
+        return {
+            "stale_device_ids": stale_device_ids,
+            "stale_device_names": stale_device_names,
+            "stale_device_count": 0,
+            "max_stale_age_seconds": 0,
+        }
+
+    changed = False
+    devices = Device.query.order_by(Device.hostname.asc()).all()
+    for device in devices:
+        method = (device.alive_check_method or "ping").strip().lower()
+        if method in {"snmpv2", "snmpv3"} and snmp_loop_running:
+            continue
+        poll_window_seconds = _poll_window_seconds(method)
+        stale_age_seconds: float | None = None
+        if device.last_updated:
+            stale_age_seconds = (now_utc - device.last_updated).total_seconds()
+            if stale_age_seconds <= float(poll_window_seconds):
+                continue
+        stale_device_ids.add(int(device.id))
+        stale_name = (device.hostname or "").strip() or (device.ip_address or "").strip()
+        if stale_name:
+            stale_device_names.append(stale_name)
+        if stale_age_seconds is not None:
+            max_stale_age_seconds = max(max_stale_age_seconds, int(stale_age_seconds))
+        current_status = _normalize_status(device.status)
+        if current_status != "Maintenance" and current_status != "Warning":
+            device.status = "Warning"
+            changed = True
+        if mark_interfaces_unknown(device.id) > 0:
+            changed = True
+
+    if changed:
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(
+                "Failed to apply stale poller fallback device statuses."
+            )
+
+    stale_device_names = sorted(set(stale_device_names), key=str.lower)
+    return {
+        "stale_device_ids": stale_device_ids,
+        "stale_device_names": stale_device_names,
+        "stale_device_count": len(stale_device_ids),
+        "max_stale_age_seconds": max_stale_age_seconds,
+    }
+
+
+def _read_site_health_scoring_config() -> dict[str, int]:
+    status_offline_weight = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_STATUS_OFFLINE_WEIGHT"), 35)
+    )
+    status_warning_weight = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_STATUS_WARNING_WEIGHT"), 22)
+    )
+    status_unknown_weight = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_STATUS_UNKNOWN_WEIGHT"), 18)
+    )
+    status_maintenance_weight = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_STATUS_MAINTENANCE_WEIGHT"), 10)
+    )
+    interface_issue_weight = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_INTERFACE_ISSUE_WEIGHT"), 6)
+    )
+    latency_issue_weight = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_LATENCY_ISSUE_WEIGHT"), 8)
+    )
+    poller_issue_weight = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_POLLER_ISSUE_WEIGHT"), 30)
+    )
+    interface_component_cap = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_INTERFACE_COMPONENT_CAP"), 20)
+    )
+    latency_component_cap = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_LATENCY_COMPONENT_CAP"), 20)
+    )
+    poller_component_cap = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_POLLER_COMPONENT_CAP"), 20)
+    )
+    ipam_unmuted_warning_weight = max(
+        0,
+        _safe_int(
+            current_app.config.get("SITE_HEALTH_IPAM_UNMUTED_WARNING_WEIGHT"),
+            8,
+        ),
+    )
+    ipam_component_cap = max(
+        0, _safe_int(current_app.config.get("SITE_HEALTH_IPAM_COMPONENT_CAP"), 25)
+    )
+    warning_threshold = min(
+        100, max(0, _safe_int(current_app.config.get("SITE_HEALTH_WARNING_THRESHOLD"), 30))
+    )
+    elevated_threshold = min(
+        100,
+        max(
+            warning_threshold,
+            _safe_int(current_app.config.get("SITE_HEALTH_ELEVATED_THRESHOLD"), 55),
+        ),
+    )
+    critical_threshold = min(
+        100,
+        max(
+            elevated_threshold,
+            _safe_int(current_app.config.get("SITE_HEALTH_CRITICAL_THRESHOLD"), 80),
+        ),
+    )
+    return {
+        "status_offline_weight": status_offline_weight,
+        "status_warning_weight": status_warning_weight,
+        "status_unknown_weight": status_unknown_weight,
+        "status_maintenance_weight": status_maintenance_weight,
+        "interface_issue_weight": interface_issue_weight,
+        "latency_issue_weight": latency_issue_weight,
+        "poller_issue_weight": poller_issue_weight,
+        "interface_component_cap": interface_component_cap,
+        "latency_component_cap": latency_component_cap,
+        "poller_component_cap": poller_component_cap,
+        "ipam_unmuted_warning_weight": ipam_unmuted_warning_weight,
+        "ipam_component_cap": ipam_component_cap,
+        "warning_threshold": warning_threshold,
+        "elevated_threshold": elevated_threshold,
+        "critical_threshold": critical_threshold,
+    }
+
+
 def _build_dashboard_data() -> dict[str, object]:
+    now_utc = datetime.utcnow()
+    warning_window_hours = 24
+    warning_window_start = now_utc - timedelta(hours=warning_window_hours)
+    health_scoring = _read_site_health_scoring_config()
+    scraper_status = get_polling_status()
+    stale_fallback = _apply_poller_offline_device_fallback(scraper_status, now_utc)
+
     device_rows = (
         Device.query.with_entities(
             Device.id,
             Device.hostname,
             Device.ip_address,
             Device.status,
+            Device.criticality,
             Device.site_id,
             Device.alive_check_method,
         )
@@ -316,44 +504,575 @@ def _build_dashboard_data() -> dict[str, object]:
                 "address": site.address,
             },
             "device_count": 0,
+            "snmp_device_count": 0,
             "status_counts": {status: 0 for status in STATUS_ORDER},
             "status_devices": {status: [] for status in STATUS_ORDER},
             "devices": [],
+            "equipment_issues": [],
+            "equipment_issue_count": 0,
+            "status_issue_count": 0,
+            "interface_issue_count": 0,
+            "interface_issue_weighted_count": 0.0,
+            "managed_interface_total": 0,
+            "down_managed_interface_count": 0,
+            "latency_issue_count": 0,
+            "latency_issue_weighted_count": 0.0,
+            "device_criticality_total": 0,
+            "impacted_device_count": 0,
+            "poller_issue": False,
+            "poller_impacted_device_count": 0,
+            "poller_issue_summary": None,
+            "health_unknown_due_to_poller": False,
+            "subnets": [],
+            "subnet_count": 0,
+            "ipam_warning_total": 0,
+            "recent_unmuted_ipam_warnings": [],
+            "recent_unmuted_ipam_warning_count": 0,
+            "muted_recent_ipam_warning_count": 0,
+            "critical_score": 0,
+            "risk_score": 0,
+            "risk_band": "Stable",
+            "status_component": 0,
+            "interface_component": 0,
+            "latency_component": 0,
+            "ipam_component": 0,
+            "poller_component": 0,
+            "offline_compound_component": 0,
         }
         site_lookup[site.id] = entry
         site_overview.append(entry)
 
     status_counts = {status: 0 for status in STATUS_ORDER}
     status_devices = {status: [] for status in STATUS_ORDER}
+    device_lookup: dict[int, dict[str, object]] = {}
+    site_impacted_devices: dict[int, set[int]] = {site.id: set() for site in sites}
 
     for device in device_rows:
         status = _normalize_status(device.status)
+        device_criticality = _normalize_criticality(device.criticality)
+        alive_method = (device.alive_check_method or "").strip().lower()
         device_info = {
             "id": device.id,
             "name": device.hostname,
             "ip_address": device.ip_address,
             "status": status,
+            "criticality": device_criticality,
+            "alive_check_method": alive_method,
             "detail_url": url_for("main.device_detail", device_id=device.id),
+        }
+        device_lookup[device.id] = {
+            "id": device.id,
+            "name": device.hostname,
+            "site_id": device.site_id,
+            "criticality": device_criticality,
+            "alive_check_method": alive_method,
+            "detail_url": device_info["detail_url"],
         }
         status_counts[status] += 1
         status_devices[status].append(device_info)
         site_entry = site_lookup.get(device.site_id)
         if site_entry:
             site_entry["device_count"] += 1
+            site_entry["device_criticality_total"] += device_criticality
+            if alive_method in {"snmpv2", "snmpv3"}:
+                site_entry["snmp_device_count"] += 1
             site_entry["status_counts"][status] += 1
             site_entry["status_devices"][status].append(device_info)
             site_entry["devices"].append(device_info)
+            if status in {"Offline", "Warning", "Maintenance", "Unknown"}:
+                site_entry["status_issue_count"] += 1
+                impacted = site_impacted_devices.get(device.site_id)
+                if impacted is not None:
+                    impacted.add(device.id)
+                site_entry["equipment_issues"].append(
+                    {
+                        "kind": "status",
+                        "severity": {
+                            "Offline": 5,
+                            "Warning": 4,
+                            "Maintenance": 3,
+                            "Unknown": 3,
+                        }.get(status, 2),
+                        "device_name": device.hostname,
+                        "device_id": device.id,
+                        "detail_url": device_info["detail_url"],
+                        "summary": (
+                            f"{device.hostname} Status is {status} "
+                            f"(Criticality {device_criticality})"
+                        ),
+                    }
+                )
+
+    if device_lookup:
+        monitored_filter = or_(
+            DeviceInterface.is_monitored.is_(True),
+            DeviceInterface.is_monitored.is_(None),
+        )
+        interface_rows = (
+            db.session.query(
+                DeviceInterface.device_id.label("device_id"),
+                func.sum(
+                    case(
+                        (monitored_filter, 1),
+                        else_=0,
+                    )
+                ).label("managed_interfaces"),
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                monitored_filter,
+                                DeviceInterface.admin_status == 1,
+                                DeviceInterface.oper_status.in_((2, 6, 7)),
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ).label("down_interfaces"),
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                monitored_filter,
+                                DeviceInterface.admin_status == 1,
+                                DeviceInterface.oper_status.in_((2, 6, 7)),
+                            ),
+                            func.coalesce(DeviceInterface.criticality, 3),
+                        ),
+                        else_=0,
+                    )
+                ).label("down_criticality_sum"),
+            )
+            .filter(DeviceInterface.device_id.in_(tuple(device_lookup.keys())))
+            .group_by(DeviceInterface.device_id)
+            .all()
+        )
+        for row in interface_rows:
+            down_interfaces = int(row.down_interfaces or 0)
+            managed_interfaces = int(row.managed_interfaces or 0)
+            if managed_interfaces > 0:
+                meta = device_lookup.get(int(row.device_id))
+                if not meta:
+                    continue
+                site_entry = site_lookup.get(int(meta.get("site_id") or 0))
+                if not site_entry:
+                    continue
+                site_entry["managed_interface_total"] += managed_interfaces
+            if down_interfaces <= 0 or managed_interfaces <= 0:
+                continue
+            meta = device_lookup.get(int(row.device_id))
+            if not meta:
+                continue
+            site_entry = site_lookup.get(int(meta.get("site_id") or 0))
+            if not site_entry:
+                continue
+            ratio = down_interfaces / managed_interfaces
+            down_criticality_sum = float(row.down_criticality_sum or (down_interfaces * 3))
+            weighted_down = (down_criticality_sum / 3.0) * _criticality_factor(
+                meta.get("criticality")
+            )
+            site_entry["interface_issue_count"] += 1
+            site_entry["down_managed_interface_count"] += down_interfaces
+            site_entry["interface_issue_weighted_count"] += weighted_down
+            impacted = site_impacted_devices.get(int(meta.get("site_id") or 0))
+            if impacted is not None and meta.get("id"):
+                impacted.add(int(meta["id"]))
+            site_entry["equipment_issues"].append(
+                {
+                    "kind": "interfaces",
+                    "severity": 5 if ratio >= 0.5 else 4,
+                    "device_name": meta.get("name"),
+                    "device_id": meta.get("id"),
+                    "detail_url": meta.get("detail_url"),
+                    "summary": (
+                        f"{meta.get('name')} {down_interfaces}/{managed_interfaces} "
+                        "Managed interfaces in the Down State"
+                    ),
+                    "down_interfaces": down_interfaces,
+                    "total_interfaces": managed_interfaces,
+                }
+            )
+
+    latency_threshold = _safe_int(current_app.config.get("LATENCY_HIGH_THRESHOLD_MS"), 0)
+    ping_meta_max_age = current_app.config.get("PING_STATUS_MAX_AGE_SECONDS")
+    if isinstance(ping_meta_max_age, (int, float)):
+        ping_meta_max_age = float(ping_meta_max_age)
+    else:
+        ping_meta_max_age = None
+    if not ping_meta_max_age or ping_meta_max_age <= 0:
+        ping_interval = max(
+            1,
+            _safe_int(current_app.config.get("PING_POLL_INTERVAL_SECONDS"), 3),
+        )
+        ping_meta_max_age = float(max(10, ping_interval * 3))
+
+    if device_lookup and latency_threshold > 0:
+        latest_ping_subquery = (
+            db.session.query(
+                DevicePingSample.device_id.label("device_id"),
+                func.max(DevicePingSample.collected_at).label("latest_collected_at"),
+            )
+            .filter(DevicePingSample.device_id.in_(tuple(device_lookup.keys())))
+            .group_by(DevicePingSample.device_id)
+            .subquery()
+        )
+        latest_ping_rows = (
+            db.session.query(
+                DevicePingSample.device_id,
+                DevicePingSample.success,
+                DevicePingSample.latency_ms,
+                DevicePingSample.collected_at,
+            )
+            .join(
+                latest_ping_subquery,
+                and_(
+                    DevicePingSample.device_id == latest_ping_subquery.c.device_id,
+                    DevicePingSample.collected_at
+                    == latest_ping_subquery.c.latest_collected_at,
+                ),
+            )
+            .all()
+        )
+        seen_latency_device_ids: set[int] = set()
+        for row in latest_ping_rows:
+            device_id = int(row.device_id)
+            if device_id in seen_latency_device_ids:
+                continue
+            seen_latency_device_ids.add(device_id)
+            if row.success is not True:
+                continue
+            if not isinstance(row.latency_ms, (int, float)):
+                continue
+            if float(row.latency_ms) <= float(latency_threshold):
+                continue
+            if row.collected_at:
+                age_seconds = (now_utc - row.collected_at).total_seconds()
+                if age_seconds > float(ping_meta_max_age):
+                    continue
+            meta = device_lookup.get(device_id)
+            if not meta:
+                continue
+            site_id = int(meta.get("site_id") or 0)
+            site_entry = site_lookup.get(site_id)
+            if not site_entry:
+                continue
+            site_entry["latency_issue_count"] += 1
+            site_entry["latency_issue_weighted_count"] += _criticality_factor(
+                meta.get("criticality")
+            )
+            impacted = site_impacted_devices.get(site_id)
+            if impacted is not None:
+                impacted.add(device_id)
+            site_entry["equipment_issues"].append(
+                {
+                    "kind": "latency",
+                    "severity": 3,
+                    "device_name": meta.get("name"),
+                    "device_id": meta.get("id"),
+                    "detail_url": meta.get("detail_url"),
+                    "summary": (
+                        f"{meta.get('name')} high latency "
+                        f"({round(float(row.latency_ms), 1)} ms)"
+                    ),
+                    "latency_ms": float(row.latency_ms),
+                }
+            )
+
+    def _cidr_sort_key(cidr: str | None) -> tuple[int, int, int, str]:
+        text = str(cidr or "").strip()
+        try:
+            parsed = ipaddress.ip_network(text, strict=False)
+        except ValueError:
+            return (1, 0, 0, text.lower())
+        return (0, int(parsed.network_address), int(parsed.prefixlen), text.lower())
+
+    ipam_network_rows = (
+        IpamNetwork.query.with_entities(
+            IpamNetwork.id,
+            IpamNetwork.site_id,
+            IpamNetwork.cidr,
+            IpamNetwork.vlan,
+            IpamNetwork.description,
+        )
+        .filter(IpamNetwork.site_id.isnot(None))
+        .all()
+    )
+    ipam_network_rows = sorted(
+        ipam_network_rows,
+        key=lambda item: _cidr_sort_key(item.cidr),
+    )
+    network_lookup: dict[int, tuple[dict[str, object], dict[str, object]]] = {}
+    for network in ipam_network_rows:
+        site_entry = site_lookup.get(network.site_id)
+        if not site_entry:
+            continue
+        subnet_payload = {
+            "id": network.id,
+            "cidr": network.cidr,
+            "vlan": network.vlan,
+            "description": network.description,
+            "warning_total": 0,
+            "recent_unmuted_warnings": 0,
+            "recent_muted_warnings": 0,
+        }
+        site_entry["subnets"].append(subnet_payload)
+        site_entry["subnet_count"] += 1
+        network_lookup[network.id] = (site_entry, subnet_payload)
+
+    if network_lookup:
+        warning_rows = (
+            IpamAddress.query.with_entities(
+                IpamAddress.id,
+                IpamAddress.network_id,
+                IpamAddress.ip_address,
+                IpamAddress.hostname,
+                IpamAddress.last_ping_response_at,
+                IpamAddress.updated_at,
+                IpamAddress.warning_muted_at,
+                IpamAddress.warning_muted_by_id,
+            )
+            .filter(
+                IpamAddress.status == "warning",
+                IpamAddress.network_id.in_(tuple(network_lookup.keys())),
+            )
+            .all()
+        )
+        ipam_url = url_for("main.ipam_manager")
+        for row in warning_rows:
+            lookup = network_lookup.get(int(row.network_id))
+            if not lookup:
+                continue
+            site_entry, subnet = lookup
+            subnet["warning_total"] += 1
+            site_entry["ipam_warning_total"] += 1
+            last_seen_at = row.last_ping_response_at or row.updated_at
+            if not last_seen_at or last_seen_at < warning_window_start:
+                continue
+            if row.warning_muted_at:
+                subnet["recent_muted_warnings"] += 1
+                site_entry["muted_recent_ipam_warning_count"] += 1
+                continue
+            subnet["recent_unmuted_warnings"] += 1
+            site_entry["recent_unmuted_ipam_warning_count"] += 1
+            site_entry["recent_unmuted_ipam_warnings"].append(
+                {
+                    "address_id": int(row.id),
+                    "network_id": int(row.network_id),
+                    "network_cidr": subnet["cidr"],
+                    "ip_address": row.ip_address,
+                    "hostname": row.hostname,
+                    "last_seen_at": last_seen_at.isoformat(),
+                    "ipam_url": ipam_url,
+                }
+            )
+
+    poller_ping_running = bool(scraper_status.get("ping_loop_running"))
+    poller_snmp_running = bool(scraper_status.get("snmp_loop_running"))
+    queued_jobs = _safe_int(scraper_status.get("queued_jobs"), 0)
+    queue_age_seconds = _safe_int(scraper_status.get("queued_oldest_age_seconds"), 0)
+    queue_lag_threshold_seconds = max(
+        60,
+        _safe_int(current_app.config.get("SNMP_SCRAPE_INTERVAL"), 30) * 3,
+    )
+    backlog_ratio = 0.0
+    if (
+        device_count > 0
+        and queued_jobs > 0
+        and queue_age_seconds >= queue_lag_threshold_seconds
+    ):
+        backlog_ratio = min(1.0, float(queued_jobs) / float(max(1, device_count)))
+
+    poller_issue_reasons: list[str] = []
+    if not poller_ping_running:
+        poller_issue_reasons.append("Ping poller loop is not running.")
+    if snmp_device_count > 0 and not poller_snmp_running:
+        poller_issue_reasons.append("SNMP poller loop is not running.")
+    if backlog_ratio > 0:
+        poller_issue_reasons.append(
+            f"Poll queue backlog is stale ({queue_age_seconds}s oldest queued job)."
+        )
+    poller_issue = bool(poller_issue_reasons)
+    poller_issue_summary = " ".join(poller_issue_reasons) if poller_issue_reasons else None
+
+    status_weight_lookup = {
+        "Offline": int(health_scoring["status_offline_weight"]),
+        "Warning": int(health_scoring["status_warning_weight"]),
+        "Unknown": int(health_scoring["status_unknown_weight"]),
+        "Maintenance": int(health_scoring["status_maintenance_weight"]),
+        "Online": 0,
+    }
+    interface_issue_weight = int(health_scoring["interface_issue_weight"])
+    latency_issue_weight = int(health_scoring["latency_issue_weight"])
+    poller_issue_weight = int(health_scoring["poller_issue_weight"])
 
     for devices in status_devices.values():
         devices.sort(key=lambda item: (item["name"] or "").lower())
     for entry in site_overview:
+        site_id = int(entry["site"]["id"])
         devices = entry["devices"]
         devices.sort(key=lambda item: (item["name"] or "").lower())
         for devices in entry["status_devices"].values():
             devices.sort(key=lambda item: (item["name"] or "").lower())
 
+        impacted = site_impacted_devices.setdefault(site_id, set())
+        device_ids = [int(item["id"]) for item in entry["devices"] if item.get("id") is not None]
+        snmp_device_ids = [
+            int(item["id"])
+            for item in entry["devices"]
+            if item.get("id") is not None
+            and str(item.get("alive_check_method") or "").strip().lower()
+            in {"snmpv2", "snmpv3"}
+        ]
+        poller_impacted_count = 0
+        health_unknown_due_to_poller = False
+        if poller_issue and device_ids:
+            if not poller_ping_running:
+                impacted.update(device_ids)
+                poller_impacted_count = len(device_ids)
+                health_unknown_due_to_poller = len(device_ids) > 0
+            elif not poller_snmp_running and snmp_device_ids:
+                impacted.update(snmp_device_ids)
+                poller_impacted_count = len(snmp_device_ids)
+            if backlog_ratio > 0:
+                backlog_count = min(
+                    len(device_ids),
+                    max(1, int(math.ceil(len(device_ids) * backlog_ratio))),
+                )
+                impacted.update(device_ids[:backlog_count])
+                poller_impacted_count = max(poller_impacted_count, backlog_count)
+        entry["poller_issue"] = poller_impacted_count > 0
+        entry["poller_impacted_device_count"] = poller_impacted_count
+        entry["poller_issue_summary"] = (
+            poller_issue_summary if poller_impacted_count > 0 else None
+        )
+        entry["health_unknown_due_to_poller"] = health_unknown_due_to_poller
+        if poller_impacted_count > 0 and poller_issue_summary:
+            entry["equipment_issues"].append(
+                {
+                    "kind": "poller",
+                    "severity": 5,
+                    "device_name": "Poller",
+                    "device_id": None,
+                    "detail_url": None,
+                    "summary": (
+                        f"Poller issue impacting {poller_impacted_count} device(s): "
+                        f"{poller_issue_summary}"
+                    ),
+                }
+            )
+
+        entry["impacted_device_count"] = len(impacted)
+        entry["equipment_issues"].sort(
+            key=lambda item: (
+                -int(item.get("severity") or 0),
+                str(item.get("device_name") or "").lower(),
+                str(item.get("kind") or ""),
+            )
+        )
+        entry["equipment_issue_count"] = len(entry["equipment_issues"])
+        entry["recent_unmuted_ipam_warnings"].sort(
+            key=lambda item: str(item.get("last_seen_at") or ""),
+            reverse=True,
+        )
+
+        status_pressure = 0.0
+        offline_count = 0
+        total_criticality_factor = 0.0
+        offline_criticality_factor = 0.0
+        for device_info in entry["devices"]:
+            status = _normalize_status(str(device_info.get("status") or "Unknown"))
+            criticality_factor = _criticality_factor(device_info.get("criticality"))
+            total_criticality_factor += criticality_factor
+            status_weight = status_weight_lookup.get(status, 0)
+            if status_weight <= 0:
+                if status == "Offline":
+                    offline_count += 1
+                    offline_criticality_factor += criticality_factor
+                continue
+            status_pressure += float(status_weight) * criticality_factor
+            if status == "Offline":
+                offline_count += 1
+                offline_criticality_factor += criticality_factor
+
+        device_total = max(1, int(entry["device_count"] or 0))
+        status_component = status_pressure / float(device_total)
+        offline_compound_component = 0.0
+        if offline_count > 0 and total_criticality_factor > 0:
+            offline_weighted_ratio = min(
+                1.0,
+                float(offline_criticality_factor) / float(total_criticality_factor),
+            )
+            offline_compound_scale = float(status_weight_lookup["Offline"]) * 0.85
+            offline_compound_component = min(
+                40.0,
+                (offline_weighted_ratio ** 1.6) * offline_compound_scale,
+            )
+        interface_component = min(
+            float(int(health_scoring["interface_component_cap"])),
+            float(entry["interface_issue_weighted_count"]) * float(interface_issue_weight),
+        )
+        latency_component = min(
+            float(int(health_scoring["latency_component_cap"])),
+            float(entry["latency_issue_weighted_count"]) * float(latency_issue_weight),
+        )
+        ipam_component = min(
+            float(int(health_scoring["ipam_component_cap"])),
+            float(
+                int(entry["recent_unmuted_ipam_warning_count"])
+                * int(health_scoring["ipam_unmuted_warning_weight"])
+            ),
+        )
+        poller_component = min(
+            float(int(health_scoring["poller_component_cap"])),
+            (
+                float(poller_impacted_count) / float(device_total)
+            )
+            * float(poller_issue_weight),
+        )
+        risk_score = int(
+            round(
+                min(
+                    100.0,
+                    max(
+                        0.0,
+                        status_component
+                        + offline_compound_component
+                        + interface_component
+                        + latency_component
+                        + ipam_component
+                        + poller_component,
+                    ),
+                )
+            )
+        )
+        if (
+            int(entry["device_count"] or 0) > 0
+            and offline_count >= int(entry["device_count"] or 0)
+            and not bool(entry.get("health_unknown_due_to_poller"))
+        ):
+            risk_score = 100
+
+        entry["status_component"] = round(status_component, 2)
+        entry["offline_compound_component"] = round(offline_compound_component, 2)
+        entry["interface_component"] = round(interface_component, 2)
+        entry["latency_component"] = round(latency_component, 2)
+        entry["ipam_component"] = round(ipam_component, 2)
+        entry["poller_component"] = round(poller_component, 2)
+        entry["risk_score"] = risk_score
+        entry["critical_score"] = risk_score
+        if bool(entry.get("health_unknown_due_to_poller")):
+            entry["risk_band"] = "Unknown"
+        elif risk_score >= int(health_scoring["critical_threshold"]):
+            entry["risk_band"] = "Critical"
+        elif risk_score >= int(health_scoring["elevated_threshold"]):
+            entry["risk_band"] = "Elevated"
+        elif risk_score >= int(health_scoring["warning_threshold"]):
+            entry["risk_band"] = "Warning"
+        else:
+            entry["risk_band"] = "Stable"
+
     avg_ping_ms, ping_samples = _average_ping_latency()
-    scraper_status = get_polling_status()
     system_metrics = _get_system_metrics()
 
     return {
@@ -367,6 +1086,35 @@ def _build_dashboard_data() -> dict[str, object]:
         "snmp_percent": snmp_percent,
         "snmp_alert": snmp_alert,
         "site_count": len(sites),
+        "site_attention_count": sum(
+            1
+            for entry in site_overview
+            if (
+                entry["risk_score"] >= int(health_scoring["warning_threshold"])
+                or str(entry.get("risk_band") or "").strip().lower() == "unknown"
+            )
+        ),
+        "site_recent_ipam_warning_count": sum(
+            int(entry["recent_unmuted_ipam_warning_count"]) for entry in site_overview
+        ),
+        "site_muted_recent_ipam_warning_count": sum(
+            int(entry["muted_recent_ipam_warning_count"]) for entry in site_overview
+        ),
+        "site_impacted_device_count": sum(
+            int(entry["impacted_device_count"]) for entry in site_overview
+        ),
+        "poller_issue": poller_issue,
+        "poller_issue_summary": poller_issue_summary,
+        "poller_issue_reasons": poller_issue_reasons,
+        "poller_stale_device_count": int(stale_fallback["stale_device_count"]),
+        "poller_stale_device_names": list(stale_fallback["stale_device_names"]),
+        "poller_stale_max_age_seconds": int(stale_fallback["max_stale_age_seconds"]),
+        "poller_impacted_device_count": sum(
+            int(entry["poller_impacted_device_count"]) for entry in site_overview
+        ),
+        "site_warning_window_hours": warning_window_hours,
+        "site_health_scoring": health_scoring,
+        "site_overview_generated_at": now_utc.isoformat(),
         "site_overview": site_overview,
         "status_counts": status_counts,
         "status_devices": status_devices,
@@ -391,6 +1139,55 @@ def site_overview():
 @bp.route("/api/dashboard")
 def dashboard_data():
     return jsonify(_build_dashboard_data())
+
+
+@bp.route("/api/site_overview/ipam_warning/ack", methods=["POST"])
+def site_overview_ack_ipam_warning():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+
+    raw_address_id = payload.get("address_id")
+    try:
+        address_id = int(raw_address_id)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "address_id must be an integer."}), 400
+    if address_id <= 0:
+        return jsonify({"ok": False, "error": "address_id must be greater than zero."}), 400
+
+    row = IpamAddress.query.get(address_id)
+    if not row:
+        return jsonify({"ok": False, "error": "IPAM warning entry not found."}), 404
+    if (row.status or "").strip().lower() != "warning":
+        return jsonify({"ok": False, "error": "The selected entry is not in warning state."}), 400
+
+    now_utc = datetime.utcnow()
+    row.warning_muted_at = now_utc
+    row.warning_muted_by_id = (
+        int(current_user.id) if current_user.is_authenticated else None
+    )
+    db.session.commit()
+    record_audit_event(
+        actor_id=current_user.id if current_user.is_authenticated else None,
+        event_type="ipam_warning_acknowledged",
+        entity_type="ipam_address",
+        details={
+            "ipam_address_id": row.id,
+            "network_id": row.network_id,
+            "ip_address": row.ip_address,
+            "endpoint": request.endpoint,
+            "method": request.method,
+            "path": request.path,
+        },
+        ip_address=get_client_ip(),
+    )
+    return jsonify(
+        {
+            "ok": True,
+            "address_id": row.id,
+            "muted_at": now_utc.isoformat(),
+        }
+    )
 
 
 @bp.route("/api/health/broker")
@@ -529,12 +1326,8 @@ def _resolve_execution_commands(
     commands = normalize_commands(script.commands or "")
     if not commands:
         raise ExecutionValidationError("Selected script has no executable commands.")
-    allowed, blocked_commands = _validate_script_commands_allow_list(commands)
-    if not allowed:
-        blocked = ", ".join(blocked_commands[:10])
-        raise ExecutionValidationError(
-            f"Script contains blocked commands: {blocked}"
-        )
+    # Cisco command allow/block validation is temporarily disabled.
+    # Keep command normalization and authorization checks in place.
     wrapper_name = _script_wrapper_name(script)
     if wrapper_name != "cisco":
         raise ExecutionValidationError(

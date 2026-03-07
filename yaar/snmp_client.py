@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import string
+import time
 from pathlib import Path
 
 # SNMP symbol placeholders; these will be populated by _import_snmp_symbols() when pysnmp is imported.
@@ -761,6 +762,7 @@ def fetch_snmp_data(
     if not host:
         return False, {}, "SNMP host missing."
 
+    snmp_version_text = (snmp_version or "v2c").strip().lower()
     oids = oids or DEFAULT_OIDS
     object_types = [
         ObjectType(ObjectIdentity(oid)) for oid in oids.values()
@@ -777,25 +779,80 @@ def fetch_snmp_data(
             v3_priv_protocol=v3_priv_protocol,
         )
     except ValueError as exc:
-        return False, {}, str(exc)
+        message = str(exc)
+        logger.warning(
+            "SNMP GET request not sent. host=%s port=%s version=%s error=%s",
+            host,
+            port,
+            snmp_version_text,
+            message,
+        )
+        return False, {}, message
 
-    result = _snmp_get(
-        SnmpEngine(),
-        security,
-        _make_transport_target(host, port, timeout, retries),
-        ContextData(),
-        *object_types,
+    logger.debug(
+        "SNMP GET request starting. host=%s port=%s version=%s timeout=%ss retries=%s oid_count=%s include_display=%s",
+        host,
+        port,
+        snmp_version_text,
+        timeout,
+        retries,
+        len(oids),
+        include_display,
     )
+    request_started = time.monotonic()
+
+    try:
+        result = _snmp_get(
+            SnmpEngine(),
+            security,
+            _make_transport_target(host, port, timeout, retries),
+            ContextData(),
+            *object_types,
+        )
+    except Exception:
+        duration_ms = int((time.monotonic() - request_started) * 1000)
+        logger.exception(
+            "SNMP GET request raised exception. host=%s port=%s version=%s duration_ms=%s",
+            host,
+            port,
+            snmp_version_text,
+            duration_ms,
+        )
+        raise
 
     error_indication, error_status, error_index, var_binds = result
+    duration_ms = int((time.monotonic() - request_started) * 1000)
 
     if error_indication:
-        logger.warning("SNMP error: %s", error_indication)
+        logger.warning(
+            "SNMP GET request failed. host=%s port=%s version=%s duration_ms=%s error=%s",
+            host,
+            port,
+            snmp_version_text,
+            duration_ms,
+            error_indication,
+        )
         return False, {}, str(error_indication)
     if error_status:
         message = f"{error_status.prettyPrint()} at {error_index}"
-        logger.warning("SNMP error status: %s", message)
+        logger.warning(
+            "SNMP GET request failed with status. host=%s port=%s version=%s duration_ms=%s error=%s",
+            host,
+            port,
+            snmp_version_text,
+            duration_ms,
+            message,
+        )
         return False, {}, message
+
+    logger.debug(
+        "SNMP GET request succeeded. host=%s port=%s version=%s duration_ms=%s var_binds=%s",
+        host,
+        port,
+        snmp_version_text,
+        duration_ms,
+        len(var_binds),
+    )
 
     data: dict[str, str] = {}
     display: dict[str, str] = {}
@@ -814,6 +871,14 @@ def fetch_snmp_data(
         data["_display"] = display
     if include_display and mib_errors:
         data["_mib_errors"] = mib_errors[:50]
+    if include_display:
+        logger.debug(
+            "SNMP MIB parsing complete. host=%s port=%s display_values=%s mib_errors=%s",
+            host,
+            port,
+            len(display),
+            len(mib_errors),
+        )
 
     return True, data, None
 

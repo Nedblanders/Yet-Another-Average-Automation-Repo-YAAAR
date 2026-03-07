@@ -115,6 +115,14 @@
                       </td>
                     </tr>
                     <tr>
+                      <th class="text-muted small text-nowrap">Managed</th>
+                      <td>{{ "Yes" if selected_interface.is_monitored else "No" }}</td>
+                    </tr>
+                    <tr>
+                      <th class="text-muted small text-nowrap">Criticality</th>
+                      <td>{{ selected_interface.criticality }}</td>
+                    </tr>
+                    <tr>
                       <th class="text-muted small text-nowrap">Admin status</th>
                       <td>{{ selected_interface.admin_status }}</td>
                     </tr>

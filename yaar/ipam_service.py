@@ -496,6 +496,12 @@ def _serialize_row(
         ),
         "last_ping_latency_ms": row.last_ping_latency_ms if row is not None else None,
         "last_ping_error": row.last_ping_error if row is not None else None,
+        "warning_muted_at": (
+            row.warning_muted_at.isoformat()
+            if row and row.warning_muted_at
+            else None
+        ),
+        "warning_muted_by_id": row.warning_muted_by_id if row is not None else None,
         "is_unallocated": row is None,
         "has_device": False,
         "device_id": None,
@@ -1251,6 +1257,8 @@ def apply_scan_results(
             if row.status in {STATUS_FREE, STATUS_RELEASED}:
                 old_status = row.status
                 row.status = STATUS_WARNING
+                row.warning_muted_at = None
+                row.warning_muted_by_id = None
                 row.updated_at = now
                 _record_ip_history(
                     network_id=network.id,
@@ -1301,6 +1309,8 @@ def apply_scan_results(
         elif row.status == STATUS_WARNING and not row.is_default_gateway and not row.is_dhcp:
             old_status = row.status
             row.status = STATUS_FREE
+            row.warning_muted_at = None
+            row.warning_muted_by_id = None
             row.updated_at = now
             _record_ip_history(
                 network_id=network.id,

@@ -118,10 +118,10 @@ class ExecutionAuditTests(unittest.TestCase):
             login_user(self.user)
             with patch("yaar.routes.main.record_audit_event") as mock_record, patch(
                 "yaar.routes.main._resolve_execution_commands",
-                return_value=(fake_script, ["show version"]),
+                return_value=(fake_script, ["show version"], "cisco"),
             ), patch(
                 "yaar.routes.main._resolve_execution_targets",
-                return_value=(fake_targets, fake_target_metadata),
+                return_value=(fake_targets, fake_target_metadata, 0),
             ), patch(
                 "yaar.routes.main._find_unapproved_targets",
                 return_value=[],

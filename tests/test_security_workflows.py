@@ -62,6 +62,7 @@ from yaar.extensions import db
 from yaar.models import Device, SecretStore, SshHostKey, User
 from yaar.routes.settings import (
     approve_ssh_host_key,
+    delete_ssh_host_key,
     enroll_ssh_host_key,
     reject_ssh_host_key,
     rotate_device_secret_route,
@@ -227,6 +228,32 @@ class SecurityWorkflowTests(unittest.TestCase):
             host_key = db.session.get(SshHostKey, host_key.id)
             self.assertEqual(host_key.status, "rejected")
             self.assertEqual(host_key.comment, "Failed verification")
+
+    def test_host_key_delete_removes_record(self) -> None:
+        with self.app.app_context():
+            admin = db.session.get(User, self.admin_id)
+            host_key = SshHostKey(
+                hostname="router-delete.example",
+                port=22,
+                key_type="ssh-ed25519",
+                key_data="AAAAC3NzaC1lZDI1NTE5AAAAIK0m5m8x2lY0Q0x8dF6wL9m3wA2r7dT1P5q3f2y9s7Ab",
+                fingerprint_sha256="SHA256:delete-me",
+                status="approved",
+                source="manual",
+            )
+            db.session.add(host_key)
+            db.session.commit()
+            host_key_id = int(host_key.id)
+
+            with self.app.test_request_context(
+                f"/settings/ssh_host_keys/{host_key_id}/delete",
+                method="POST",
+                data={},
+            ):
+                login_user(admin)
+                response = delete_ssh_host_key(host_key_id)
+            self.assertEqual(response.status_code, 302)
+            self.assertIsNone(db.session.get(SshHostKey, host_key_id))
 
     @unittest.skipUnless(FERNET_AVAILABLE and Fernet is not None, "cryptography not available")
     def test_secret_rotation_creates_new_secret_and_deactivates_old(self) -> None:

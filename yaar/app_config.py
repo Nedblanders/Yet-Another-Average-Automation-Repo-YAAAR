@@ -276,6 +276,9 @@ def apply_app_config(app, config: ConfigParser) -> None:
     app.config["POLL_PER_DEVICE_MAX_CONCURRENCY"] = _get_int(
         config, "snmp", "poll_per_device_max_concurrency", 2
     )
+    app.config["POLLER_SHUTDOWN_TIMEOUT_SECONDS"] = _get_float(
+        config, "snmp", "poller_shutdown_timeout_seconds", 30.0
+    )
     app.config["DB_WRITE_RETRY_ATTEMPTS"] = _get_int(
         config, "snmp", "db_write_retry_attempts", 3
     )
@@ -365,6 +368,52 @@ def apply_app_config(app, config: ConfigParser) -> None:
     )
     app.config["IPAM_PING_RETRY_DELAY_SECONDS"] = _get_float(
         config, "ipam", "ping_retry_delay_seconds", 0.35
+    )
+
+    app.config["SITE_HEALTH_STATUS_OFFLINE_WEIGHT"] = _get_int(
+        config, "site_health", "status_offline_weight", 35
+    )
+    app.config["SITE_HEALTH_STATUS_WARNING_WEIGHT"] = _get_int(
+        config, "site_health", "status_warning_weight", 22
+    )
+    app.config["SITE_HEALTH_STATUS_UNKNOWN_WEIGHT"] = _get_int(
+        config, "site_health", "status_unknown_weight", 18
+    )
+    app.config["SITE_HEALTH_STATUS_MAINTENANCE_WEIGHT"] = _get_int(
+        config, "site_health", "status_maintenance_weight", 10
+    )
+    app.config["SITE_HEALTH_INTERFACE_ISSUE_WEIGHT"] = _get_int(
+        config, "site_health", "interface_issue_weight", 6
+    )
+    app.config["SITE_HEALTH_LATENCY_ISSUE_WEIGHT"] = _get_int(
+        config, "site_health", "latency_issue_weight", 8
+    )
+    app.config["SITE_HEALTH_POLLER_ISSUE_WEIGHT"] = _get_int(
+        config, "site_health", "poller_issue_weight", 30
+    )
+    app.config["SITE_HEALTH_INTERFACE_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "interface_component_cap", 20
+    )
+    app.config["SITE_HEALTH_LATENCY_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "latency_component_cap", 20
+    )
+    app.config["SITE_HEALTH_POLLER_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "poller_component_cap", 20
+    )
+    app.config["SITE_HEALTH_IPAM_UNMUTED_WARNING_WEIGHT"] = _get_int(
+        config, "site_health", "ipam_unmuted_warning_weight", 8
+    )
+    app.config["SITE_HEALTH_IPAM_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "ipam_component_cap", 25
+    )
+    app.config["SITE_HEALTH_WARNING_THRESHOLD"] = _get_int(
+        config, "site_health", "warning_threshold", 30
+    )
+    app.config["SITE_HEALTH_ELEVATED_THRESHOLD"] = _get_int(
+        config, "site_health", "elevated_threshold", 55
+    )
+    app.config["SITE_HEALTH_CRITICAL_THRESHOLD"] = _get_int(
+        config, "site_health", "critical_threshold", 80
     )
 
     socketio_queue = _get_env_str("SOCKETIO_MESSAGE_QUEUE")

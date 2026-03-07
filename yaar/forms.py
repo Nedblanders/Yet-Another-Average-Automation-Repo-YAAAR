@@ -15,6 +15,7 @@ from wtforms.validators import (
     Email,
     EqualTo,
     IPAddress,
+    InputRequired,
     Length,
     NumberRange,
     Optional,
@@ -278,6 +279,19 @@ class DeviceForm(FlaskForm):
             ("Warning", "Warning"),
             ("Maintenance", "Maintenance"),
         ],
+    )
+    device_criticality = SelectField(
+        "Device criticality",
+        choices=[
+            (1, "1 - Low"),
+            (2, "2 - Reduced"),
+            (3, "3 - Standard"),
+            (4, "4 - High"),
+            (5, "5 - Mission critical"),
+        ],
+        coerce=int,
+        validators=[Optional()],
+        default=3,
     )
     alive_check_method = SelectField(
         "Keepalive method",
@@ -567,7 +581,106 @@ class SnmpDefaultsForm(FlaskForm):
         self._validate_time_field(field)
 
 
-# 7. SNMP Profile Form - manage default OID profiles
+# 7. Site Health Monitoring Form - tune site health score weighting
+class SiteHealthMonitoringForm(FlaskForm):
+    status_offline_weight = IntegerField(
+        "Offline status weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=35,
+    )
+    status_warning_weight = IntegerField(
+        "Warning status weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=22,
+    )
+    status_unknown_weight = IntegerField(
+        "Unknown status weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=18,
+    )
+    status_maintenance_weight = IntegerField(
+        "Maintenance status weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=10,
+    )
+    interface_issue_weight = IntegerField(
+        "Interface issue weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=6,
+    )
+    latency_issue_weight = IntegerField(
+        "Latency issue weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=8,
+    )
+    poller_issue_weight = IntegerField(
+        "Poller issue weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=30,
+    )
+    interface_component_cap = IntegerField(
+        "Interface component cap",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=20,
+    )
+    latency_component_cap = IntegerField(
+        "Latency component cap",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=20,
+    )
+    poller_component_cap = IntegerField(
+        "Poller component cap",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=20,
+    )
+    ipam_unmuted_warning_weight = IntegerField(
+        "IPAM unmuted warning weight",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=8,
+    )
+    ipam_component_cap = IntegerField(
+        "IPAM warning component cap",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=25,
+    )
+    warning_threshold = IntegerField(
+        "Warning threshold",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=30,
+    )
+    elevated_threshold = IntegerField(
+        "Elevated threshold",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=55,
+    )
+    critical_threshold = IntegerField(
+        "Critical threshold",
+        validators=[InputRequired(), NumberRange(min=0, max=100)],
+        default=80,
+    )
+    submit = SubmitField("Save site health settings")
+
+    def validate(self, extra_validators=None):
+        if not super().validate(extra_validators):
+            return False
+        valid = True
+        warning = int(self.warning_threshold.data or 0)
+        elevated = int(self.elevated_threshold.data or 0)
+        critical = int(self.critical_threshold.data or 0)
+        if elevated < warning:
+            self.elevated_threshold.errors.append(
+                "Elevated threshold must be greater than or equal to warning threshold."
+            )
+            valid = False
+        if critical < elevated:
+            self.critical_threshold.errors.append(
+                "Critical threshold must be greater than or equal to elevated threshold."
+            )
+            valid = False
+        return valid
+
+
+# 8. SNMP Profile Form - manage default OID profiles
 class SnmpProfileForm(FlaskForm):
     profile_id = HiddenField()
     name = StringField(
@@ -593,7 +706,7 @@ class SnmpProfileForm(FlaskForm):
     submit = SubmitField("Save profile")
 
 
-# 8. User Management Form - add users
+# 9. User Management Form - add users
 class UserCreateForm(FlaskForm):
     username = StringField(
         "Username",
@@ -631,7 +744,7 @@ class UserCreateForm(FlaskForm):
     submit = SubmitField("Add user")
 
 
-# 9. Password Management Form - admin reset password for user
+# 10. Password Management Form - admin reset password for user
 class PasswordManagementForm(FlaskForm):
     user_id = SelectField(
         "User",
@@ -658,7 +771,7 @@ class PasswordManagementForm(FlaskForm):
     submit = SubmitField("Reset password")
 
 
-# 10. Logging Settings Form - update logging configuration
+# 11. Logging Settings Form - update logging configuration
 class LoggingSettingsForm(FlaskForm):
     level = SelectField(
         "Log level",
@@ -686,23 +799,23 @@ class LoggingSettingsForm(FlaskForm):
     submit = SubmitField("Save logging settings")
 
 
-# 11. Database Backup Form - trigger backup creation
+# 12. Database Backup Form - trigger backup creation
 class DatabaseBackupForm(FlaskForm):
     submit = SubmitField("Create backup")
 
 
-# 12. Database Cleanup Form - trigger cleanup operation
+# 13. Database Cleanup Form - trigger cleanup operation
 class DatabaseCleanupForm(FlaskForm):
     submit = SubmitField("Run cleanup")
 
 
-# 13. Service Control Form - run configured service actions
+# 14. Service Control Form - run configured service actions
 class ServiceControlForm(FlaskForm):
     action = HiddenField(validators=[DataRequired()])
     submit = SubmitField("Run action")
 
 
-# 14. MIB Upload Form - upload custom MIB files
+# 15. MIB Upload Form - upload custom MIB files
 class MibUploadForm(FlaskForm):
     mib_file = FileField(
         "Upload MIB file",
@@ -712,4 +825,3 @@ class MibUploadForm(FlaskForm):
         ],
     )
     submit = SubmitField("Upload MIB")
-

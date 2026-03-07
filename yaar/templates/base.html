@@ -48,7 +48,51 @@
                         </li>
                         <li class="nav-item dropdown">
                             <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
-                                <i class="bi bi-speedometer2 me-2"></i>Automation Tools
+                                <i class="bi bi-gear me-2"></i>Configure
+                            </a>
+                            <ul class="dropdown-menu dropdown-menu-dark">
+                                <li>
+                                    <a href="{{ url_for('main.configuration_manager') }}" class="dropdown-item">
+                                        <i class="bi bi-sliders me-2"></i>Configuration Manager
+                                    </a>
+                                </li>
+                                <li>
+                                    <a href="{{ url_for('main.script_generator') }}" class="dropdown-item">
+                                        <i class="bi bi-lightning-charge me-2"></i>Configuration Generator
+                                    </a>
+                                </li>
+                                <li>
+                                    <a href="{{ url_for('main.ipam_manager') }}" class="dropdown-item">
+                                        <i class="bi bi-diagram-2 me-2"></i>IP Address Manager
+                                    </a>
+                                </li>
+                                <li>
+                                    <a href="{{ url_for('main.site_manager') }}" class="dropdown-item">
+                                        <i class="bi bi-diagram-3 me-2"></i>Site Manager
+                                    </a>
+                                </li>
+                            </ul>
+                        </li>
+                        <li class="nav-item dropdown">
+                            <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                                <i class="bi bi-diagram-3 me-2"></i>Monitor
+                            </a>
+                            <ul class="dropdown-menu dropdown-menu-dark">
+                                <li>
+                                    <a href="{{ url_for('main.device_manager') }}" class="dropdown-item">
+                                        <i class="bi bi-bar-chart-line me-2"></i>Devices
+                                    </a>
+                                </li>
+                                <li>
+                                    <a href="{{ url_for('main.site_overview') }}" class="dropdown-item">
+                                        <i class="bi bi-bar-chart-line me-2"></i>Sites
+                                    </a>
+                                </li>
+                            </ul>
+                        </li>
+                        <li class="nav-item dropdown">
+                            <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                                <i class="bi bi-speedometer2 me-2"></i>Automate
                             </a>
                             <ul class="dropdown-menu dropdown-menu-dark">
                                 <li>
@@ -75,50 +119,6 @@
                                 <li>
                                     <a href="{{ url_for('main.history') }}" class="dropdown-item">
                                         <i class="bi bi-clock-history me-2"></i>History
-                                    </a>
-                                </li>
-                            </ul>
-                        </li>
-                        <li class="nav-item dropdown">                          
-                            <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
-                                <i class="bi bi-speedometer2 me-2"></i>Configuration Tools
-                            </a>
-                            <ul class="dropdown-menu dropdown-menu-dark">
-                                <li>
-                                    <a href="{{ url_for('main.configuration_manager') }}" class="dropdown-item">
-                                        <i class="bi bi-sliders me-2"></i>Configuration Manager
-                                    </a>
-                                </li>
-                                <li>
-                                    <a href="{{ url_for('main.script_generator') }}" class="dropdown-item">
-                                        <i class="bi bi-lightning-charge me-2"></i>Configuration Generator
-                                    </a>
-                                </li>
-                                <li>
-                                    <a href="{{ url_for('main.ipam_manager') }}" class="dropdown-item">
-                                        <i class="bi bi-diagram-2 me-2"></i>IP Address Manager
-                                    </a>
-                                </li>
-                            </ul>
-                        </li>  
-                        <li class="nav-item">
-                            <a href="{{ url_for('main.device_manager') }}" class="nav-link">
-                                <i class="bi bi-table me-2"></i>Device Manager
-                            </a>
-                        </li>
-                        <li class="nav-item dropdown">
-                            <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
-                                <i class="bi bi-diagram-3 me-2"></i>Sites
-                            </a>
-                            <ul class="dropdown-menu dropdown-menu-dark">
-                                <li>
-                                    <a href="{{ url_for('main.site_overview') }}" class="dropdown-item">
-                                        <i class="bi bi-bar-chart-line me-2"></i>Site Overview
-                                    </a>
-                                </li>
-                                <li>
-                                    <a href="{{ url_for('main.site_manager') }}" class="dropdown-item">
-                                        <i class="bi bi-diagram-3 me-2"></i>Site Manager
                                     </a>
                                 </li>
                             </ul>
@@ -175,9 +175,53 @@
                                         <i class="fs-4 bi-house"></i> <span class="ms-1 d-none d-sm-inline toolbar-element menu-label">Home</span>
                                     </a>
                                 </li>
+                                                                <li>
+                                    <a href="#submenu2" data-bs-toggle="collapse" class="nav-link px-0 align-middle text-white">
+                                        <i class="fs-4 bi-gear"></i> <span class="ms-1 d-none d-sm-inline menu-label">Configure</span> 
+                                    </a>
+                                    <ul class="collapse nav flex-column ms-1" id="submenu2" data-bs-parent="#menu">
+                                        <li>
+                                            <a href="{{ url_for('main.configuration_manager') }}" class="nav-link px-0 text-white"> 
+                                                <i class="fs-5 bi bi-sliders"></i><span class="ms-2 d-none d-sm-inline menu-label">Configuration Manager</span>
+                                            </a>
+                                        </li>
+                                        <li>
+                                            <a href="{{ url_for('main.script_generator') }}" class="nav-link px-0 text-white"> 
+                                                <i class="fs-5 bi bi-lightning-charge"></i><span class="ms-2 d-none d-sm-inline menu-label">Configuration Generator</span>
+                                            </a>
+                                        </li>
+                                        <li>
+                                            <a href="{{ url_for('main.ipam_manager') }}" class="nav-link px-0 text-white">
+                                                <i class="fs-5 bi bi-diagram-2"></i><span class="ms-2 d-none d-sm-inline menu-label">IP Address Manager</span>
+                                            </a>
+                                        </li>
+                                        <li>
+                                            <a href="{{ url_for('main.site_manager') }}" class="nav-link px-0 text-white">
+                                                <i class="fs-5 bi bi-diagram-3"></i><span class="ms-2 d-none d-sm-inline menu-label">Site Manager</span>
+                                            </a>
+                                        </li>
+                                    </ul>
+                                </li>
+                                <li>
+                                    <a href="#submenu3" data-bs-toggle="collapse" class="nav-link px-0 align-middle text-white">
+                                        <i class="fs-4 bi-diagram-3"></i> <span class="ms-1 d-none d-sm-inline menu-label">Monitor</span>
+                                    </a>
+                                    <ul class="collapse nav flex-column ms-1" id="submenu3" data-bs-parent="#menu">
+                                        <li>
+                                            <a href="{{ url_for('main.device_manager') }}" class="nav-link px-0 text-white">
+                                                <i class="fs-5 bi bi-bar-chart-line"></i><span class="ms-2 d-none d-sm-inline menu-label">Devices</span>
+                                            </a>
+                                        </li>
+                                        <li>
+                                            <a href="{{ url_for('main.site_overview') }}" class="nav-link px-0 text-white">
+                                                <i class="fs-5 bi bi-bar-chart-line"></i><span class="ms-2 d-none d-sm-inline menu-label">Sites</span>
+                                            </a>
+                                        </li>
+                                    </ul>
+                                </li>
                                 <li>
                                     <a href="#submenu1" data-bs-toggle="collapse" class="nav-link px-0 align-middle text-white">
-                                        <i class="fs-4 bi-speedometer2"></i> <span class="ms-1 d-none d-sm-inline menu-label">Automation Tools</span> 
+                                        <i class="fs-4 bi-speedometer2"></i> <span class="ms-1 d-none d-sm-inline menu-label">Automate</span> 
                                     </a>
                                     
                                     <ul class="collapse nav flex-column ms-1" id="submenu1" data-bs-parent="#menu">
@@ -205,49 +249,6 @@
                                         <li>
                                             <a href="{{ url_for('main.history') }}" class="nav-link px-0 text-white"> 
                                                 <i class="fs-5 bi bi-clock-history"></i><span class="ms-2 d-none d-sm-inline menu-label">History</span>
-                                            </a>
-                                        </li>
-                                    </ul>
-                                </li>
-                                <li>
-                                    <a href="#submenu2" data-bs-toggle="collapse" class="nav-link px-0 align-middle text-white">
-                                        <i class="fs-4 bi-gear"></i> <span class="ms-1 d-none d-sm-inline menu-label">Configuration Tools</span> 
-                                    </a>
-                                    <ul class="collapse nav flex-column ms-1" id="submenu2" data-bs-parent="#menu">
-                                        <li>
-                                            <a href="{{ url_for('main.configuration_manager') }}" class="nav-link px-0 text-white"> 
-                                                <i class="fs-5 bi bi-sliders"></i><span class="ms-2 d-none d-sm-inline menu-label">Configuration Manager</span>
-                                            </a>
-                                        </li>
-                                        <li>
-                                            <a href="{{ url_for('main.script_generator') }}" class="nav-link px-0 text-white"> 
-                                                <i class="fs-5 bi bi-lightning-charge"></i><span class="ms-2 d-none d-sm-inline menu-label">Configuration Generator</span>
-                                            </a>
-                                        </li>
-                                        <li>
-                                            <a href="{{ url_for('main.ipam_manager') }}" class="nav-link px-0 text-white">
-                                                <i class="fs-5 bi bi-diagram-2"></i><span class="ms-2 d-none d-sm-inline menu-label">IP Address Manager</span>
-                                            </a>
-                                        </li>
-                                    </ul>
-                                </li>
-                                <li>
-                                    <a href="{{ url_for('main.device_manager') }}" class="nav-link px-0 align-middle text-white">
-                                        <i class="fs-4 bi-table"></i> <span class="ms-1 d-none d-sm-inline menu-label">Device Manager</span></a>
-                                </li>
-                                <li>
-                                    <a href="#submenu3" data-bs-toggle="collapse" class="nav-link px-0 align-middle text-white">
-                                        <i class="fs-4 bi-diagram-3"></i> <span class="ms-1 d-none d-sm-inline menu-label">Sites</span>
-                                    </a>
-                                    <ul class="collapse nav flex-column ms-1" id="submenu3" data-bs-parent="#menu">
-                                        <li>
-                                            <a href="{{ url_for('main.site_overview') }}" class="nav-link px-0 text-white">
-                                                <i class="fs-5 bi bi-bar-chart-line"></i><span class="ms-2 d-none d-sm-inline menu-label">Site Overview</span>
-                                            </a>
-                                        </li>
-                                        <li>
-                                            <a href="{{ url_for('main.site_manager') }}" class="nav-link px-0 text-white">
-                                                <i class="fs-5 bi bi-diagram-3"></i><span class="ms-2 d-none d-sm-inline menu-label">Site Manager</span>
                                             </a>
                                         </li>
                                     </ul>
@@ -480,10 +481,68 @@
                 });
             };
 
+            const initGlobalTooltips = (root = document) => {
+                if (!window.bootstrap || !bootstrap.Tooltip) {
+                    return;
+                }
+                const forceHideTooltip = (node) => {
+                    const instance = bootstrap.Tooltip.getInstance(node);
+                    if (instance) {
+                        instance.hide();
+                    }
+                };
+                root.querySelectorAll("[data-bs-toggle='tooltip']").forEach((node) => {
+                    const existing = bootstrap.Tooltip.getInstance(node);
+                    if (existing) {
+                        existing.dispose();
+                    }
+                    new bootstrap.Tooltip(node, { trigger: "hover" });
+                    if (node.dataset.tooltipHoverHideBound !== "1") {
+                        const hideHandler = () => forceHideTooltip(node);
+                        node.addEventListener("mouseleave", hideHandler);
+                        node.addEventListener("blur", hideHandler);
+                        node.dataset.tooltipHoverHideBound = "1";
+                    }
+                });
+            };
+            window.yaarInitTooltips = initGlobalTooltips;
+
+            const hideVisibleTooltips = () => {
+                if (!window.bootstrap || !bootstrap.Tooltip) {
+                    return;
+                }
+                document.querySelectorAll("[data-bs-toggle='tooltip']").forEach((node) => {
+                    const instance = bootstrap.Tooltip.getInstance(node);
+                    if (instance && node.getAttribute("aria-describedby")) {
+                        instance.hide();
+                    }
+                });
+            };
+
+            let tooltipHideQueued = false;
+            const scheduleTooltipHide = () => {
+                if (tooltipHideQueued) {
+                    return;
+                }
+                tooltipHideQueued = true;
+                window.requestAnimationFrame(() => {
+                    tooltipHideQueued = false;
+                    hideVisibleTooltips();
+                });
+            };
+
+            window.addEventListener("scroll", scheduleTooltipHide, true);
+            window.addEventListener("wheel", scheduleTooltipHide, { passive: true });
+            window.addEventListener("touchmove", scheduleTooltipHide, { passive: true });
+
             if (document.readyState === "loading") {
-                document.addEventListener("DOMContentLoaded", initResizableTables);
+                document.addEventListener("DOMContentLoaded", () => {
+                    initResizableTables();
+                    initGlobalTooltips();
+                });
             } else {
                 initResizableTables();
+                initGlobalTooltips();
             }
         </script>
 
