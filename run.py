@@ -9,7 +9,7 @@ from yaar import create_app
 from yaar.extensions import socketio
 
 if __name__ == "__main__":
-    app = create_app()
+    app = create_app(allow_degraded_socketio_startup=True)
     socketio.run(
         app,
         host=app.config.get("SERVER_HOST", "127.0.0.1"),

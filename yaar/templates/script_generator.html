@@ -309,6 +309,28 @@
         URL.revokeObjectURL(link.href);
       };
 
+      const copyTextToClipboard = async (text) => {
+        const content = text === undefined || text === null ? "" : String(text);
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(content);
+          return;
+        }
+        const textArea = document.createElement("textarea");
+        textArea.value = content;
+        textArea.setAttribute("readonly", "true");
+        textArea.style.position = "fixed";
+        textArea.style.top = "-9999px";
+        textArea.style.left = "-9999px";
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        const copied = document.execCommand("copy");
+        document.body.removeChild(textArea);
+        if (!copied) {
+          throw new Error("Copy to clipboard failed.");
+        }
+      };
+
       const hasValue = (value) => {
         if (value === undefined || value === null) return false;
         return String(value).trim() !== "";
@@ -1374,6 +1396,16 @@
           renameWrap.appendChild(renameBtn);
           renameWrap.appendChild(filenameInput);
           summaryActions.appendChild(renameWrap);
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn btn-sm btn-outline-secondary";
+          copyBtn.dataset.copyId = item.id;
+          copyBtn.title = "Copy to clipboard";
+          copyBtn.setAttribute("aria-label", "Copy to clipboard");
+          const copyIcon = document.createElement("i");
+          copyIcon.className = "bi bi-clipboard";
+          copyBtn.appendChild(copyIcon);
+          summaryActions.appendChild(copyBtn);
           const downloadBtn = document.createElement("button");
           downloadBtn.type = "button";
           downloadBtn.className = "btn btn-sm btn-outline-secondary";
@@ -1680,6 +1712,32 @@
             input.classList.remove("d-none");
             input.focus();
             input.select();
+            return;
+          }
+          const copyButton = event.target.closest("[data-copy-id]");
+          if (copyButton) {
+            event.preventDefault();
+            event.stopPropagation();
+            const id = copyButton.dataset.copyId;
+            const item = state.generated.find((entry) => entry.id === id);
+            if (!item) return;
+            copyTextToClipboard(item.output)
+              .then(() => {
+                const icon = copyButton.querySelector("i");
+                if (icon) {
+                  icon.className = "bi bi-clipboard-check";
+                }
+                copyButton.title = "Copied";
+                window.setTimeout(() => {
+                  if (icon) {
+                    icon.className = "bi bi-clipboard";
+                  }
+                  copyButton.title = "Copy to clipboard";
+                }, 1200);
+              })
+              .catch(() => {
+                showAlert("Unable to copy to clipboard.", "danger");
+              });
             return;
           }
           const button = event.target.closest("[data-download-id]");

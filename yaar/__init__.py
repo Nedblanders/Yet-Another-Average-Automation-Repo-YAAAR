@@ -8,7 +8,10 @@ from sqlalchemy import text
 
 from yaar.app_config import apply_app_config, configure_logging, load_config
 from yaar.extensions import csrf, db, login_manager, socketio
-from yaar.socketio_broker import validate_socketio_broker_or_raise
+from yaar.socketio_broker import (
+    is_redis_broker_unreachable,
+    validate_socketio_broker_or_raise,
+)
 
 app = Flask(__name__)
 _SQLITE_CONFIGURED = False
@@ -23,11 +26,25 @@ def load_user(user_id: str):
 
 
 # Function creates web application instance, initializes extensions, sets up database, registers blueprints, and configures security headers.
-def create_app():
+def create_app(*, allow_degraded_socketio_startup: bool = False):
     config = load_config() #Get the config
     configure_logging(config) #Configure the logger
     apply_app_config(app, config) #Configure the Flask Application based on the Config.ini file
-    validate_socketio_broker_or_raise(app)
+    try:
+        validate_socketio_broker_or_raise(app)
+    except RuntimeError as exc:
+        error_message = str(exc)
+        if not allow_degraded_socketio_startup:
+            raise
+        if not is_redis_broker_unreachable(error_message):
+            raise
+        logger.warning(
+            "Socket.IO broker is unreachable at startup. "
+            "Starting in degraded mode without message queue. %s",
+            error_message,
+        )
+        app.config["SOCKETIO_MESSAGE_QUEUE"] = None
+        app.config["SOCKETIO_REQUIRE_MESSAGE_QUEUE"] = False
 
     db.init_app(app) # Init the databse extension with the Flask app
 
