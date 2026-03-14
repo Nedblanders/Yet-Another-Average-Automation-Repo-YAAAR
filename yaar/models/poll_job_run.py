@@ -7,12 +7,7 @@ class PollJobRun(db.Model):
     __tablename__ = "poll_job_runs"
 
     id = db.Column(db.Integer, primary_key=True)
-    job_id = db.Column(
-        db.Integer,
-        db.ForeignKey("poll_jobs.id"),
-        nullable=False,
-        index=True,
-    )
+    job_id = db.Column(db.Integer, nullable=False, index=True)
     device_id = db.Column(db.Integer, nullable=False, index=True)
     task_key = db.Column(db.String(16), nullable=False, index=True)
     started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)

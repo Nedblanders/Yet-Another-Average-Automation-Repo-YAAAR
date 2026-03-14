@@ -4,7 +4,8 @@ import logging
 
 from flask import Flask, g, render_template
 from flask_bootstrap import Bootstrap
-from sqlalchemy import text
+from sqlalchemy import MetaData, inspect, text
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from yaar.app_config import apply_app_config, configure_logging, load_config
 from yaar.extensions import csrf, db, login_manager, socketio
@@ -16,6 +17,15 @@ from yaar.socketio_broker import (
 app = Flask(__name__)
 _SQLITE_CONFIGURED = False
 logger = logging.getLogger(__name__)
+_SQLITE_LAYOUT_REBUILD_TABLES = (
+    "device_interface_samples",
+    "devices",
+    "device_interfaces",
+    "ipam_addresses",
+    "ipam_networks",
+    "poll_job_runs",
+    "scripts",
+)
 
 
 @login_manager.user_loader
@@ -338,6 +348,12 @@ def _ensure_sqlite_schema() -> None:
     )
     db.session.execute(
         text(
+            "UPDATE scripts SET comments = '{}' "
+            "WHERE comments IS NULL"
+        )
+    )
+    db.session.execute(
+        text(
             "UPDATE scripts SET created_at = datetime('now') "
             "WHERE created_at IS NULL"
         )
@@ -349,6 +365,149 @@ def _ensure_sqlite_schema() -> None:
         )
     )
     db.session.commit()
+    db.session.remove()
+    _repair_sqlite_table_layout()
+    db.session.remove()
+
+
+def _quote_sqlite_identifier(identifier: str) -> str:
+    escaped = identifier.replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _sqlite_model_fk_signature(table_name: str) -> set[tuple[tuple[str, ...], str | None, tuple[str, ...]]]:
+    table = db.metadata.tables.get(table_name)
+    if table is None:
+        return set()
+    signatures: set[tuple[tuple[str, ...], str | None, tuple[str, ...]]] = set()
+    for constraint in table.foreign_key_constraints:
+        elements = tuple(constraint.elements)
+        referred_table = elements[0].column.table.name if elements else None
+        signatures.add(
+            (
+                tuple(column.name for column in constraint.columns),
+                referred_table,
+                tuple(element.column.name for element in elements),
+            )
+        )
+    return signatures
+
+
+def _sqlite_current_fk_signature(table_name: str) -> set[tuple[tuple[str, ...], str | None, tuple[str, ...]]]:
+    inspector = inspect(db.engine)
+    signatures: set[tuple[tuple[str, ...], str | None, tuple[str, ...]]] = set()
+    for fk in inspector.get_foreign_keys(table_name):
+        signatures.add(
+            (
+                tuple(fk.get("constrained_columns") or ()),
+                fk.get("referred_table"),
+                tuple(fk.get("referred_columns") or ()),
+            )
+        )
+    return signatures
+
+
+def _sqlite_table_needs_rebuild(table_name: str) -> bool:
+    model_table = db.metadata.tables.get(table_name)
+    if model_table is None:
+        return False
+    inspector = inspect(db.engine)
+    current_columns = {
+        column["name"]: column for column in inspector.get_columns(table_name)
+    }
+    model_columns = {column.name: column for column in model_table.columns}
+    if set(current_columns) != set(model_columns):
+        return True
+    for name, column in model_columns.items():
+        current_nullable = bool(current_columns[name].get("nullable", True))
+        if current_nullable != bool(column.nullable):
+            return True
+    return _sqlite_current_fk_signature(table_name) != _sqlite_model_fk_signature(
+        table_name
+    )
+
+
+def _rebuild_sqlite_table(table_name: str) -> None:
+    table = db.metadata.tables.get(table_name)
+    if table is None:
+        return
+
+    inspector = inspect(db.engine)
+    current_column_names = [
+        column["name"] for column in inspector.get_columns(table_name)
+    ]
+    copy_columns = [
+        column.name for column in table.columns if column.name in current_column_names
+    ]
+    if not copy_columns:
+        return
+
+    temp_name = f"__yaar_{table_name}_new"
+    temp_metadata = MetaData()
+    copied_reference_tables: set[str] = set()
+    for constraint in table.foreign_key_constraints:
+        for element in constraint.elements:
+            reference_table = element.column.table
+            if reference_table.name in copied_reference_tables:
+                continue
+            reference_table.to_metadata(temp_metadata)
+            copied_reference_tables.add(reference_table.name)
+    temp_table = table.to_metadata(temp_metadata, name=temp_name)
+    create_table_sql = str(CreateTable(temp_table).compile(dialect=db.engine.dialect))
+    create_index_sql = [
+        str(CreateIndex(index).compile(dialect=db.engine.dialect))
+        for index in sorted(table.indexes, key=lambda item: item.name or "")
+    ]
+    quoted_columns = ", ".join(
+        _quote_sqlite_identifier(column_name) for column_name in copy_columns
+    )
+    raw_connection = db.engine.raw_connection()
+    cursor = raw_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=OFF")
+        cursor.execute(
+            f"DROP TABLE IF EXISTS {_quote_sqlite_identifier(temp_name)}"
+        )
+        cursor.execute(create_table_sql)
+        cursor.execute(
+            f"INSERT INTO {_quote_sqlite_identifier(temp_name)} ({quoted_columns}) "
+            f"SELECT {quoted_columns} FROM {_quote_sqlite_identifier(table_name)}"
+        )
+        cursor.execute(f"DROP TABLE {_quote_sqlite_identifier(table_name)}")
+        cursor.execute(
+            f"ALTER TABLE {_quote_sqlite_identifier(temp_name)} "
+            f"RENAME TO {_quote_sqlite_identifier(table_name)}"
+        )
+        for statement in create_index_sql:
+            cursor.execute(statement)
+        raw_connection.commit()
+        logger.info("Rebuilt SQLite table %s to match current metadata.", table_name)
+    except Exception:
+        raw_connection.rollback()
+        raise
+    finally:
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+        except Exception:
+            pass
+        cursor.close()
+        raw_connection.close()
+
+
+def _repair_sqlite_table_layout() -> None:
+    rebuilt_tables: list[str] = []
+    for table_name in _SQLITE_LAYOUT_REBUILD_TABLES:
+        if not _sqlite_table_needs_rebuild(table_name):
+            continue
+        _rebuild_sqlite_table(table_name)
+        rebuilt_tables.append(table_name)
+    if not rebuilt_tables:
+        return
+
+    with db.engine.connect() as connection:
+        issues = connection.execute(text("PRAGMA foreign_key_check")).fetchall()
+    if issues:
+        logger.warning("SQLite foreign key check reported %s issue(s).", len(issues))
 
 
 def _backfill_ipam_from_devices() -> None:

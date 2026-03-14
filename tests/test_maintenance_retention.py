@@ -226,9 +226,7 @@ class MaintenanceRetentionLoggingTests(unittest.TestCase):
         )
         db.session.add(
             DeviceInterfaceSample(
-                device_id=device.id,
                 interface_id=interface.id,
-                if_index=1,
                 collected_at=stale_time,
                 admin_status=1,
                 oper_status=1,

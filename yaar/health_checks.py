@@ -828,9 +828,7 @@ def _apply_interface_inventory(
         if interface_id is None:
             continue
         interface_sample = DeviceInterfaceSample()
-        interface_sample.device_id = device_id
         interface_sample.interface_id = interface_id
-        interface_sample.if_index = row.if_index
         interface_sample.collected_at = now
         interface_sample.admin_status = sample["admin_status"]
         interface_sample.oper_status = sample["oper_status"]
@@ -936,9 +934,7 @@ def _mark_interfaces_unknown(device_id: int) -> int:
         row.utilization_pct = None
         row.last_polled_at = now
         sample = DeviceInterfaceSample()
-        sample.device_id = device_id
         sample.interface_id = row.id
-        sample.if_index = row.if_index
         sample.collected_at = now
         sample.admin_status = None
         sample.oper_status = None

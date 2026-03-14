@@ -130,11 +130,6 @@ class Device(db.Model):
         back_populates="device",
         cascade="all, delete-orphan",
     )
-    interface_samples = db.relationship(
-        "DeviceInterfaceSample",
-        back_populates="device",
-        cascade="all, delete-orphan",
-    )
     routes = db.relationship(
         "DeviceRoute",
         back_populates="device",

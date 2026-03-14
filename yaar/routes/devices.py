@@ -1407,15 +1407,11 @@ def _interface_availability_value(
 
 
 def _build_interface_history_context(
-    device_id: int,
-    if_index: int,
+    interface_id: int,
     args,
 ) -> dict[str, object]:
     start, end, range_key, start_raw, end_raw = _build_time_filter(args)
-    query = DeviceInterfaceSample.query.filter_by(
-        device_id=device_id,
-        if_index=if_index,
-    )
+    query = DeviceInterfaceSample.query.filter_by(interface_id=interface_id)
     if start:
         query = query.filter(DeviceInterfaceSample.collected_at >= start)
     if end:
@@ -3020,8 +3016,7 @@ def device_interfaces(device_id: int):
 
     if selected_if_index and selected_interface:
         history_context = _build_interface_history_context(
-            device.id,
-            selected_if_index,
+            selected_interface.id,
             request.args,
         )
     else:
@@ -3074,8 +3069,7 @@ def device_interfaces_data(device_id: int):
     if not interface:
         return jsonify({"ok": False, "error": "Interface not found."}), 404
     history_context = _build_interface_history_context(
-        device.id,
-        if_index,
+        interface.id,
         request.args,
     )
     return jsonify(
