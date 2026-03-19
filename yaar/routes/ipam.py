@@ -42,7 +42,6 @@ from yaar.models import (
     IpamAddressHistory,
     IpamCollection,
     IpamNetwork,
-    PollerState,
     Site,
     User,
 )
@@ -1011,12 +1010,6 @@ def ipam_scan_network(network_id: int):
         now=datetime.utcnow(),
         changed_by_user_id=current_user.id if current_user.is_authenticated else None,
     )
-    state = PollerState.query.get(1)
-    if not state:
-        state = PollerState(id=1)
-        db.session.add(state)
-    state.last_ipam_scan_at = datetime.utcnow()
-    state.updated_at = datetime.utcnow()
     try:
         db.session.commit()
     except OperationalError:

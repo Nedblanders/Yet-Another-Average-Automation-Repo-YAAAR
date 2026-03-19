@@ -43,7 +43,8 @@ from yaar.models import (
     AuditEvent,
     Device,
     PollerCommand,
-    PollerState,
+    PollerLease,
+    PollerNode,
     SecretStore,
     SnmpOidProfile,
     SshHostKey,
@@ -291,15 +292,39 @@ def _build_security_policy_summary() -> dict[str, object]:
     }
 
 
+def _poller_runtime_thresholds() -> tuple[int, int]:
+    heartbeat_interval = max(
+        5,
+        int(current_app.config.get("POLLER_HEARTBEAT_SECONDS", 15) or 15),
+    )
+    healthy_threshold = max(15, heartbeat_interval * 2)
+    stale_threshold = healthy_threshold * 4
+    return healthy_threshold, stale_threshold
+
+
 def _build_poller_status() -> dict[str, object]:
     now = datetime.utcnow()
-    state = None
+    latest_node = None
+    scheduler_lease = None
+    active_node_count = 0
     latest_poller_command = None
     latest_reload_command = None
     pending_reload_count = 0
     db_query_error = None
     try:
-        state = PollerState.query.get(1)
+        latest_node = (
+            PollerNode.query.order_by(
+                PollerNode.last_heartbeat_at.desc(),
+                PollerNode.updated_at.desc(),
+            ).first()
+        )
+        scheduler_lease = PollerLease.query.get("scheduler")
+        healthy_threshold, _stale_threshold = _poller_runtime_thresholds()
+        active_cutoff = now - timedelta(seconds=healthy_threshold)
+        active_node_count = PollerNode.query.filter(
+            PollerNode.last_heartbeat_at.is_not(None),
+            PollerNode.last_heartbeat_at >= active_cutoff,
+        ).count()
         latest_poller_command = (
             PollerCommand.query.order_by(
                 PollerCommand.created_at.desc(),
@@ -318,7 +343,7 @@ def _build_poller_status() -> dict[str, object]:
     except Exception as exc:
         db_query_error = str(exc)
 
-    heartbeat_at = state.updated_at if state else None
+    heartbeat_at = latest_node.last_heartbeat_at if latest_node else None
     heartbeat_age_seconds: int | None = None
     runtime_status = "Unknown"
     runtime_status_class = "secondary"
@@ -326,11 +351,7 @@ def _build_poller_status() -> dict[str, object]:
 
     if heartbeat_at:
         heartbeat_age_seconds = max(0, int((now - heartbeat_at).total_seconds()))
-        healthy_threshold = max(
-            15,
-            int(current_app.config.get("PING_POLL_INTERVAL_SECONDS", 3)) * 4,
-        )
-        stale_threshold = healthy_threshold * 4
+        healthy_threshold, stale_threshold = _poller_runtime_thresholds()
         if heartbeat_age_seconds <= healthy_threshold:
             runtime_status = "Online"
             runtime_status_class = "success"
@@ -340,9 +361,22 @@ def _build_poller_status() -> dict[str, object]:
         else:
             runtime_status = "Offline"
             runtime_status_class = "danger"
+        leader_detail = ""
+        if (
+            scheduler_lease
+            and scheduler_lease.holder_node_id
+            and scheduler_lease.lease_expires_at
+            and scheduler_lease.lease_expires_at >= now
+        ):
+            leader_detail = f" Scheduler leader: {scheduler_lease.holder_node_id}."
+        node_label = "unknown"
+        if latest_node is not None:
+            node_label = latest_node.node_name or latest_node.node_id or "unknown"
         runtime_status_detail = (
-            f"Last heartbeat {_format_age(heartbeat_age_seconds)} "
-            f"({heartbeat_at.strftime('%Y-%m-%d %H:%M:%S')} UTC)."
+            f"Latest node {node_label} heartbeat {_format_age(heartbeat_age_seconds)} "
+            f"({heartbeat_at.strftime('%Y-%m-%d %H:%M:%S')} UTC). "
+            f"Active nodes: {int(active_node_count)}."
+            f"{leader_detail}"
         )
 
     poller_config_synced = True
@@ -448,7 +482,10 @@ def _build_poller_status() -> dict[str, object]:
     poller_config_progress_visible = poller_update_required
 
     return {
-        "poller_state": state,
+        "poller_state": latest_node,
+        "poller_node": latest_node,
+        "poller_active_node_count": int(active_node_count),
+        "poller_scheduler_lease": scheduler_lease,
         "latest_poller_command": latest_poller_command,
         "poller_runtime_status": runtime_status,
         "poller_runtime_status_class": runtime_status_class,
@@ -685,6 +722,12 @@ def _write_snmp_defaults(form: SnmpDefaultsForm) -> None:
             "ping_timeout_seconds",
             str(form.ping_timeout_seconds.data),
         )
+    if form.ping_failures_offline_threshold.data is not None:
+        config.set(
+            "snmp",
+            "ping_failures_offline_threshold",
+            str(form.ping_failures_offline_threshold.data),
+        )
     if form.scrape_interval_seconds.data is not None:
         config.set(
             "snmp",
@@ -770,18 +813,30 @@ def _write_snmp_defaults(form: SnmpDefaultsForm) -> None:
         "scheduler_enabled",
         "true" if form.scheduler_enabled.data else "false",
     )
+    config.set(
+        "snmp",
+        "poll_stagger_enabled",
+        "true" if form.poll_stagger_enabled.data else "false",
+    )
     with open(get_config_path(), "w", encoding="utf-8") as handle:
         config.write(handle)
 
-    current_app.config["PING_POLL_INTERVAL_SECONDS"] = (
+    current_app.config["PING_POLL_INTERVAL_SECONDS"] = max(
+        2,
         form.ping_interval_seconds.data
         if form.ping_interval_seconds.data is not None
-        else 3
+        else 3,
     )
     current_app.config["PING_TIMEOUT_SECONDS"] = (
         form.ping_timeout_seconds.data
         if form.ping_timeout_seconds.data is not None
         else 1
+    )
+    current_app.config["PING_FAILURES_OFFLINE_THRESHOLD"] = max(
+        1,
+        form.ping_failures_offline_threshold.data
+        if form.ping_failures_offline_threshold.data is not None
+        else 3,
     )
     current_app.config["SNMP_SCRAPE_INTERVAL"] = (
         form.scrape_interval_seconds.data
@@ -865,6 +920,9 @@ def _write_snmp_defaults(form: SnmpDefaultsForm) -> None:
     )
     current_app.config["SNMP_SCHEDULER_ENABLED"] = bool(
         form.scheduler_enabled.data
+    )
+    current_app.config["POLL_STAGGER_ENABLED"] = bool(
+        form.poll_stagger_enabled.data
     )
 
 
@@ -1199,6 +1257,9 @@ def settings():
         defaults_form.ping_timeout_seconds.data = current_app.config.get(
             "PING_TIMEOUT_SECONDS", 1
         )
+        defaults_form.ping_failures_offline_threshold.data = current_app.config.get(
+            "PING_FAILURES_OFFLINE_THRESHOLD", 3
+        )
         defaults_form.scrape_interval_seconds.data = current_app.config.get(
             "SNMP_SCRAPE_INTERVAL", 30
         )
@@ -1249,6 +1310,9 @@ def settings():
         )
         defaults_form.scheduler_enabled.data = current_app.config.get(
             "SNMP_SCHEDULER_ENABLED", True
+        )
+        defaults_form.poll_stagger_enabled.data = current_app.config.get(
+            "POLL_STAGGER_ENABLED", True
         )
         site_health_form.status_offline_weight.data = current_app.config.get(
             "SITE_HEALTH_STATUS_OFFLINE_WEIGHT", 35

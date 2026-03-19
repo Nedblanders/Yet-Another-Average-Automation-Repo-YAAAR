@@ -10,6 +10,7 @@ class PollJobRun(db.Model):
     job_id = db.Column(db.Integer, nullable=False, index=True)
     device_id = db.Column(db.Integer, nullable=False, index=True)
     task_key = db.Column(db.String(16), nullable=False, index=True)
+    runner_node_id = db.Column(db.String(128), nullable=True, index=True)
     started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     ended_at = db.Column(db.DateTime, nullable=True)
     success = db.Column(db.Boolean, nullable=True)

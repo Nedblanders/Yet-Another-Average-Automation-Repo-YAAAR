@@ -89,8 +89,17 @@ class Device(db.Model):
         "SecretStore",
         foreign_keys=[ssh_password_secret_id],
     )
+    poller_group = db.Column(db.String(64), nullable=False, default="default")
     enrollment_source = db.Column(db.String(16), nullable=False, default="manual")
     enrollment_completed = db.Column(db.Boolean, nullable=False, default=True)
+    last_ping_poll_at = db.Column(db.DateTime, nullable=True)
+    last_ping_result_at = db.Column(db.DateTime, nullable=True)
+    last_ping_success = db.Column(db.Boolean, nullable=True)
+    last_ping_latency_ms = db.Column(db.Float, nullable=True)
+    consecutive_ping_failures = db.Column(db.Integer, nullable=False, default=0)
+    last_snmp_poll_at = db.Column(db.DateTime, nullable=True)
+    last_inventory_poll_at = db.Column(db.DateTime, nullable=True)
+    last_inventory_success_at = db.Column(db.DateTime, nullable=True)
     site_id = db.Column(db.Integer, db.ForeignKey("sites.id"), nullable=True)
     site_element_id = db.Column(
         db.Integer,
@@ -347,6 +356,7 @@ class Device(db.Model):
             "snmp_walk_mode": self.snmp_walk_mode,
             "script_execution_enabled": bool(self.script_execution_enabled),
             "ssh_username": self.ssh_username,
+            "poller_group": self.poller_group or "default",
             "enrollment_source": self.normalized_enrollment_source,
             "enrollment_completed": bool(self.enrollment_completed),
         }

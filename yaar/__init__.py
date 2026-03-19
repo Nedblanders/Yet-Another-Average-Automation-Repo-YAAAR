@@ -276,11 +276,25 @@ def _ensure_sqlite_schema() -> None:
     ensure_column("devices", "script_execution_enabled", "BOOLEAN")
     ensure_column("devices", "ssh_username", "VARCHAR(64)")
     ensure_column("devices", "ssh_password_secret_id", "INTEGER")
+    ensure_column("devices", "poller_group", "VARCHAR(64)")
     ensure_column("devices", "enrollment_source", "VARCHAR(16)")
     ensure_column("devices", "enrollment_completed", "BOOLEAN")
+    ensure_column("devices", "last_ping_poll_at", "DATETIME")
+    ensure_column("devices", "last_ping_result_at", "DATETIME")
+    ensure_column("devices", "last_ping_success", "BOOLEAN")
+    ensure_column("devices", "last_ping_latency_ms", "FLOAT")
+    ensure_column("devices", "consecutive_ping_failures", "INTEGER")
+    ensure_column("devices", "last_snmp_poll_at", "DATETIME")
+    ensure_column("devices", "last_inventory_poll_at", "DATETIME")
+    ensure_column("devices", "last_inventory_success_at", "DATETIME")
     ensure_column("devices", "criticality", "INTEGER")
     ensure_column("device_interfaces", "is_monitored", "BOOLEAN")
     ensure_column("device_interfaces", "criticality", "INTEGER")
+    ensure_column("poll_jobs", "poller_group", "VARCHAR(64)")
+    ensure_column("poll_jobs", "claimed_by_node_id", "VARCHAR(128)")
+    ensure_column("poll_jobs", "lease_expires_at", "DATETIME")
+    ensure_column("poll_jobs", "claim_token", "VARCHAR(64)")
+    ensure_column("poll_job_runs", "runner_node_id", "VARCHAR(128)")
     ensure_column("scripts", "category", "VARCHAR(64)")
     ensure_column("scripts", "comments", "JSON")
     ensure_column("scripts", "created_at", "DATETIME")
@@ -290,7 +304,6 @@ def _ensure_sqlite_schema() -> None:
     ensure_column("sites", "contact_name", "VARCHAR(64)")
     ensure_column("sites", "contact_email", "VARCHAR(128)")
     ensure_column("sites", "contact_phone", "VARCHAR(32)")
-    ensure_column("poller_state", "last_ipam_scan_at", "DATETIME")
     ensure_column("ipam_networks", "site_id", "INTEGER")
     ensure_column("ipam_addresses", "auto_enroll_ping", "BOOLEAN")
     ensure_column("ipam_addresses", "warning_muted_at", "DATETIME")
@@ -312,6 +325,12 @@ def _ensure_sqlite_schema() -> None:
     )
     db.session.execute(
         text(
+            "UPDATE devices SET consecutive_ping_failures = 0 "
+            "WHERE consecutive_ping_failures IS NULL"
+        )
+    )
+    db.session.execute(
+        text(
             "UPDATE devices SET enrollment_completed = 1 "
             "WHERE enrollment_completed IS NULL"
         )
@@ -326,6 +345,12 @@ def _ensure_sqlite_schema() -> None:
         text(
             "UPDATE devices SET criticality = 3 "
             "WHERE criticality IS NULL OR criticality < 1 OR criticality > 5"
+        )
+    )
+    db.session.execute(
+        text(
+            "UPDATE devices SET poller_group = 'default' "
+            "WHERE poller_group IS NULL OR trim(poller_group) = ''"
         )
     )
     db.session.execute(
@@ -365,6 +390,8 @@ def _ensure_sqlite_schema() -> None:
         )
     )
     db.session.commit()
+    db.session.remove()
+    _drop_deprecated_sqlite_tables()
     db.session.remove()
     _repair_sqlite_table_layout()
     db.session.remove()
@@ -508,6 +535,18 @@ def _repair_sqlite_table_layout() -> None:
         issues = connection.execute(text("PRAGMA foreign_key_check")).fetchall()
     if issues:
         logger.warning("SQLite foreign key check reported %s issue(s).", len(issues))
+
+
+def _drop_deprecated_sqlite_tables() -> None:
+    if db.engine.dialect.name != "sqlite":
+        return
+    inspector = inspect(db.engine)
+    existing_tables = set(inspector.get_table_names())
+    deprecated_tables = {"poller_state"}
+    for table_name in sorted(existing_tables.intersection(deprecated_tables)):
+        with db.engine.begin() as connection:
+            connection.execute(text(f'DROP TABLE IF EXISTS "{table_name}"'))
+        logger.info("Dropped deprecated SQLite table %s.", table_name)
 
 
 def _backfill_ipam_from_devices() -> None:

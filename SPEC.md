@@ -9,8 +9,8 @@ address management (VLSM subnetting, reservations, scans), and administration.
 
 The goal of YAAR is to provide helpful tools that are commonly used by network engineers
 and to provide an intuitive, user-friendly introduction to some automation functionality.
-This tool has been designed using Cisco CML and is not intended for production use yet.
-Implementation should still be treated as production-grade engineering code.
+The codebase is intended to evolve into a production-capable platform, including
+multi-poller deployments and a PostgreSQL-backed control plane.
 
 This tool automates site and device management workflows, polling, and inventory updates.
 Script execution workflows are implemented with Cisco wrapper execution, dry-run validation,
@@ -20,9 +20,9 @@ Eventually this tool will incorporate AI sentiment analysis for script execution
 intent validation, as well as display automatically generated network maps.
 
 ### 1.1 Operating Constraints (Confirmed)
-- Deployment: Single-host only.
+- Deployment: Web app and poller may run on the same host for development, or on separate hosts for production and OT/IT split deployments.
 - Scale: 10-20 devices in 3 months, up to 500 devices in 12 months.
-- Database: SQLite is the current backend; PostgreSQL is the target backend with a documented migration path.
+- Database: SQLite is acceptable for local development; PostgreSQL is the production target backend.
 - Maintenance window: User-configurable off-hours; default 10 PM to 2 AM AEST.
 - Timezone: Default Australia/Brisbane; user-selectable for both timezone and business hours.
 - Maintenance behavior: Retention and size-cap cleanup only run inside the maintenance window.
@@ -41,7 +41,7 @@ intent validation, as well as display automatically generated network maps.
   trigger device warning state.
 - Decode SNMP/MIB values into human-friendly display values (enumerations, IPs,
   CDP capabilities, etc.) with fallback to raw when no translation is available.
-- Enable modular, reusable polling to support future external pollers.
+- Enable modular, reusable polling with scheduler/worker separation and support for remote poller nodes.
 - Maintain SNMPv2c/v3 support and provide a path to PostgreSQL-based deployments.
 ### 2.2) Configuration Management
 - Capture device changes over time (hostname, status, interface state, etc.).
@@ -64,33 +64,29 @@ intent validation, as well as display automatically generated network maps.
 - Support quick reservations, DHCP range reservation, manual edits, bulk release/clear, and per-IP history.
 - Support network collections and CSV export for networks and per-network addresses.
 - Support ping-based scan updates for address status and warning visibility.
+- Support IPAM auto-enrollment into poller groups for remote or segmented deployments.
 
 ## 3) Architecture
 ### 3.1 Components
 - Web server: Flask app handling UI, admin auth, and CRUD operations.
-- Poller service: Separate process for ping/SNMP polling and maintenance jobs (no poll threads inside the web app).
-- Job queue: SQLite-backed poll job tables for deterministic scheduling and auditability.
-- Database: SQLAlchemy ORM, currently SQLite (WAL enabled). A documented migration path to PostgreSQL is required.
+- Poller service: One or more separate poller processes for scheduling and execution.
+- Job queue: Database-backed poll job tables for deterministic scheduling and auditability.
+- Database: SQLAlchemy ORM with SQLite for development and PostgreSQL for production.
 - MIB tooling: Optional MIB compilation and name resolution using pysmi/pysnmp. (External to the main program)
 - Automation runner: Wrapper-based sandboxed execution for scripts (Cisco SSH wrapper implemented);
   hardened containerized runtime hardening remains planned.
 
-### 3.2 Concurrency Model (Implemented)
-- Poller service owns scheduling and executes jobs from the queue.
-- Per-device queueing with coalescing: if a device already has a pending job for a task type,
-  update the scheduled time rather than skipping.
-- Ping and SNMP may overlap, but enforce per-device and global concurrency limits.
-- DB write serialization + retry retained for SQLite stability.
+### 3.2 Poller Architecture
+- Poller behavior, leases, node registration, and remote group selection are defined in [POLLER_SPEC.md](POLLER_SPEC.md).
+- Scheduling and worker execution are split so the scheduler can be isolated from the device-facing execution plane.
+- Per-device queueing with coalescing is required: if a device already has a pending job for a task type, update the scheduled time rather than duplicating work.
+- Ping, SNMP telemetry, and inventory may be separate cycles with different cadences.
 
-### 3.3 Planned Decoupling
-- Near-term: REST API for external pollers to submit data.
-- Long-term: Pollers write directly to PostgreSQL after migration; support partitioned time-series storage.
-
-### 3.4 Database Migration Path (Required)
-- Use migrations (Alembic) even while running on SQLite.
+### 3.3 Database Migration Path (Required)
+- Use migrations even while running on SQLite.
 - Keep schema and types compatible with PostgreSQL (timestamps in UTC, JSON-friendly fields).
 - Document migration steps: export, import, verify, cutover, rollback.
-- Use `SQLALCHEMY_DATABASE_URI` as the backend selection switch (current implementation).
+- Use `SQLALCHEMY_DATABASE_URI` as the backend selection switch.
 
 ### 3.5 Real-time UI Updates (WebSocket)
 - All UI refreshes must be event-driven via WebSocket (no periodic polling loops).
@@ -101,7 +97,7 @@ intent validation, as well as display automatically generated network maps.
 
 ## 4) Data Model (Summary)
 ### 4.1 Core Entities
-- Device: Addressing, SNMP settings, status, metadata, and enrollment provenance/state (`enrollment_source`, `enrollment_completed`). A device represents a piece of networking or user equipment.
+- Device: Addressing, SNMP settings, status, metadata, enrollment provenance/state (`enrollment_source`, `enrollment_completed`), and cached poll health (`last_ping_result_at`, `last_ping_success`, `last_ping_latency_ms`, `consecutive_ping_failures`, `last_inventory_success_at`). A device represents a piece of networking or user equipment.
 - Site / SiteElement: Hierarchical site structure (building/room/rack/unit).
 - User: Auth and admin.
 - Group / Script: Script grouping and metadata (execution flow planned).
@@ -125,36 +121,50 @@ intent validation, as well as display automatically generated network maps.
 ## 5) Polling Behavior
 ### 5.1 Ping Polling
 - Runs on `PING_POLL_INTERVAL_SECONDS` via the poller service job queue.
-- Pings every device to support latency analysis (including SNMP devices).
-- Stores ping results in `DevicePingSample`.
+- Pings every managed device to support reachability and latency analysis (including SNMP devices).
+- Stores raw ping results in `DevicePingSample` for history and updates cached per-device ping state on the `Device` row for fast health/UI reads.
 - Used on the Device page to show latency over time.
-- Support for devices with ping disabled (per-device setting).
+- Device availability uses cached ping state:
+  - Successful recent ping => reachable/online.
+  - 1 or 2 consecutive recent ping failures => degraded/warning, not offline.
+  - `PING_FAILURES_OFFLINE_THRESHOLD` consecutive recent ping failures => offline.
 - IPAM auto-enrolled devices default to ping-only monitoring until onboarding is completed.
+- Maintenance devices are still polled, but polling does not overwrite the `Maintenance` status.
 
 ### 5.2 SNMP Polling
 - Runs on `SNMP_SCRAPE_INTERVAL` via the poller service job queue.
 - Polls devices using SNMPv2 or SNMPv3 based on onboarding selection.
 - SNMPv3 is the default selection for new devices but not enforced.
 - Collects standard OIDs + device-defined monitored OIDs.
-- Updates device metadata on each SNMP cycle.
-- Interfaces, addresses, neighbors (CDP/LLDP where supported), and routes refresh on every SNMP cycle.
-- Persists per-poll interface telemetry samples for history charts.
+- Updates device metadata on each SNMP telemetry cycle.
+- Telemetry must remain lightweight and must not depend on a full inventory walk completing.
 - Stores SNMP data in `DeviceSnmpSample`.
+- SNMP success with a recent ping failure condition degrades to `Warning`, not `Offline`, because the device is still proven alive by telemetry.
+- SNMP failure with recent ping success degrades to `Warning`.
 - Decodes SNMP values to display-friendly formats (MIB enums, IPs, CDP capabilities,
   etc.) and falls back to raw values when a translation is not available (no backfill).
 - If no data is received for the most recent pings, data is shown as stale on the devices page.
 - Devices can be quick-added using SNMP to autofill their details where applicable.
 
-### 5.3 SNMP Walk Polling
+### 5.3 Inventory Polling
+- Runs on `SNMP_INVENTORY_INTERVAL_SECONDS` via the poller service job queue.
+- Refreshes interfaces, addresses, neighbors (CDP/LLDP where supported), and routes.
+- Persists per-poll interface telemetry samples for history charts.
+- Inventory should be slower cadence than telemetry and must not block telemetry freshness.
+- Interface freshness is based on the last successful inventory refresh, not the lightweight telemetry cadence.
+- Failed inventory does not erase last-known-good interface or route state.
+
+### 5.4 SNMP Walk Polling
 - On-demand only (no scheduled walks).
 - Used for exploration of a new device type without in-built support to manually add OIDs to track.
 - Walks are initiated manually by users to discover additional OIDs.
 - Stores results in `DeviceSnmpWalk` with optional MIB name resolution and display
   values for decoded output.
-- Walks run via a dedicated queue/lock and are not blocked by scheduled SNMP polling.
+- Where supported by the target/protocol version, inventory and manual walks should use SNMP GETBULK rather than GETNEXT.
+- Walks are currently on-demand only and protected by lock coordination; scheduled walk execution is disabled in the poller runtime.
 - Scheduled walk execution is disabled in the poller runtime.
 
-### 5.4 Retention
+### 5.5 Retention
 - SNMP samples retained for `SNMP_DATA_RETENTION_DAYS`.
 - Interface samples retained for `SNMP_DATA_RETENTION_DAYS`.
 - Walks retained for `SNMP_WALK_RETENTION_DAYS`.
@@ -165,13 +175,18 @@ intent validation, as well as display automatically generated network maps.
 ## 6) Configuration
 Key SNMP/poller/IPAM settings (Config.ini):
 - `SNMP_SCRAPE_INTERVAL` - The frequency that an SNMP poll is executed
+- `SNMP_INVENTORY_INTERVAL_SECONDS` - The frequency that inventory walks are executed
 - `PING_POLL_INTERVAL_SECONDS` - The frequency a ping is executed (min 2 seconds)
+- `PING_FAILURES_OFFLINE_THRESHOLD` - Consecutive ping failures required before a device is considered offline
 - `SNMP_WALK_SCHEDULER_INTERVAL_SECONDS` - Legacy/deprecated; scheduled walks are disabled and walks are on-demand
 - `SNMP_TIMEOUT_SECONDS`, `SNMP_RETRIES`
 - `SNMP_WALK_*` (roots, interval, retention, max OIDs)
-- `POLL_MAX_WORKERS` (0 = one worker per device)
+- `POLL_MAX_WORKERS` (bounded worker pool size)
 - `DB_WRITE_RETRY_*` (serialization and retry behavior)
 - `POLL_GLOBAL_MAX_CONCURRENCY`, `POLL_PER_DEVICE_MAX_CONCURRENCY`
+- `POLLER_ROLE`, `POLLER_NODE_ID`, `POLLER_NODE_NAME`
+- `POLLER_GROUP`, `POLLER_GROUPS`
+- `POLL_JOB_LEASE_SECONDS`, `SCHEDULER_LEASE_SECONDS`, `POLLER_HEARTBEAT_SECONDS`, `POLLER_STALE_RECOVERY_INTERVAL_SECONDS`
 - `IPAM_SCAN_INTERVAL_SECONDS` (scheduled network ping scan cadence)
 - `IPAM_PING_TIMEOUT_SECONDS`, `IPAM_SCAN_MAX_WORKERS`
 - `IPAM_PING_ATTEMPTS`, `IPAM_PING_SUCCESS_THRESHOLD`, `IPAM_PING_RETRY_DELAY_SECONDS`
@@ -185,8 +200,12 @@ Key SNMP/poller/IPAM settings (Config.ini):
 - `SCRIPT_SANDBOX_IMAGE`, `SCRIPT_SANDBOX_NETWORK_MODE`, `SCRIPT_SANDBOX_TIMEOUT_SECONDS`,
   `SCRIPT_SANDBOX_PIDS_LIMIT`, `SCRIPT_SANDBOX_MEMORY_LIMIT_MB`, `SCRIPT_SANDBOX_CPU_LIMIT`
   (runtime hardening profile settings; currently loaded from config and retained for hardened runtime roadmap)
-- `SQLALCHEMY_DATABASE_URI` (current backend selector; SQLite now, Postgres later)
+- `SQLALCHEMY_DATABASE_URI` (backend selector; SQLite for dev, PostgreSQL for production)
 - Settings UI requirement: all runtime-affecting SNMP/poller controls above must be editable from Settings and must enqueue a poller config reload command after save.
+
+### 6.1 Poller Health UI
+- Poller health notifications should show an error only when poller heartbeats indicate the runtime is actually offline.
+- Idle periods between polling cycles are normal and must not be treated as a poller failure.
 
 ## 7) Security & Auth
 - Initial admin setup required before use. (setup wizard creates admin account)
@@ -288,7 +307,7 @@ Key SNMP/poller/IPAM settings (Config.ini):
 - Collections (admin): create/edit collections, add/remove networks, and prompt to inherit collection membership for newly created VLSM child subnets.
 - Address table supports search, allocation filter (`all`/`free`/`not_free`), pagination (25/50/100/255), and status/flag badges (gateway, DHCP, child subnet ownership, auto-ping, enrolled/pending enrollment).
 - Address operations (admin): add/edit/delete address rows, reserve unallocated rows, release in-use rows, bulk release, bulk clear, quick reserve by count/start IP, and DHCP range reservation.
-- IPAM-to-device auto-enrollment is opt-in per address via `auto_enroll_ping` (quick reserve and per-address edit/create); when selected, eligible rows (`in_use`, non-DHCP) are auto-added to the poller inventory as ping-only devices.
+- IPAM-to-device auto-enrollment is opt-in per address via `auto_enroll_ping` (quick reserve and per-address edit/create); when selected, eligible rows (`in_use`, non-DHCP) are auto-added to the poller inventory as ping-only devices and can later be promoted into SNMP or inventory-managed groups.
 - Duplicate prevention is enforced for IPAM auto-enrollment by normalized IPv4 matching against existing devices; APIs return both created and already-enrolled counts.
 - Enrollment state in IPAM is derived from linked device metadata:
   - `Enrolled`: device added manually/SNMP or IPAM device with onboarding completed.
@@ -302,8 +321,8 @@ Key SNMP/poller/IPAM settings (Config.ini):
 - `Waiting onboarding` contains devices with `enrollment_source = ipam` and `enrollment_completed = false`.
 - `Managed Devices` contains all devices not in the waiting-onboarding state (manual, SNMP-added, and completed IPAM onboarding).
 - Waiting-onboarding rows expose a `Complete enrollment` action that opens a focused form to finalize monitoring settings (including optional SNMPv2/v3 configuration).
-- Completing onboarding sets `enrollment_completed = true`, keeps source provenance as IPAM, synchronizes IPAM assignment metadata, and queues an immediate monitoring job (ping or SNMP based on selected method).
-- For SNMP-selected onboarding completion, immediate job execution forces a full inventory refresh (interfaces/routes) regardless of periodic inventory cadence.
+- Completing onboarding sets `enrollment_completed = true`, keeps source provenance as IPAM, synchronizes IPAM assignment metadata, assigns the device to the selected poller group, and queues an immediate monitoring job.
+- For SNMP-selected onboarding completion, the first SNMP job should prioritize telemetry and trigger inventory refresh according to the poller policy for immediate learn-in.
 - Legacy URL filter compatibility is retained: `view=ipam` maps to the waiting-onboarding tab.
 
 ### 10) AI Sentiment Analysis (Future)
@@ -349,8 +368,9 @@ the operating constraints in Section 1.1.
 ### Phase 0 - Spec & Feature Gates
 Status: Complete
 
-### Phase 1 - Poller Separation & Queue (SQLite-safe)
-Status: Complete
+### Phase 1 - Poller Separation, Lease Queue, and Multi-Node Support
+Status: In progress
+Poller details and acceptance criteria live in [POLLER_SPEC.md](POLLER_SPEC.md).
 
 ### Phase 2 - Maintenance Window + Retention + Size Cap
 Status: Complete
@@ -379,11 +399,11 @@ Code review evidence for incomplete state:
 - Remaining gaps: execution approval workflow, expanded vendor policy coverage, and hardened production runtime profile.
 - Script execution remains disabled by default (`SCRIPT_EXECUTION_ENABLED = false`) and sandbox defaults to dry-run.
 
-### Phase 7 - PostgreSQL Migration Path (Documented, not executed)
-Status: Not started
+### Phase 7 - PostgreSQL Migration Path
+Status: In progress
 Code review evidence for incomplete state:
-- No Alembic migration structure detected.
-- SQLite compatibility logic exists; PostgreSQL migration tooling/runbook is not yet implemented.
+- PostgreSQL is the production target and SQLite is kept for development/single-node testing.
+- Migration tooling and cutover runbook need to be kept in sync with schema changes.
 
 ### Phase 8 - UI Refinement (Engineering focus)
 Status: Not started

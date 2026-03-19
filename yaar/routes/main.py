@@ -27,7 +27,11 @@ from yaar.execution_sandbox import (
     normalize_commands,
 )
 from yaar.extensions import db, socketio
-from yaar.health_checks import mark_interfaces_unknown
+from yaar.health_checks import (
+    build_device_ping_snapshot,
+    get_ping_status_max_age_seconds,
+    mark_interfaces_unknown,
+)
 from yaar.models import (
     Device,
     DevicePingSample,
@@ -695,62 +699,22 @@ def _build_dashboard_data() -> dict[str, object]:
             )
 
     latency_threshold = _safe_int(current_app.config.get("LATENCY_HIGH_THRESHOLD_MS"), 0)
-    ping_meta_max_age = current_app.config.get("PING_STATUS_MAX_AGE_SECONDS")
-    if isinstance(ping_meta_max_age, (int, float)):
-        ping_meta_max_age = float(ping_meta_max_age)
-    else:
-        ping_meta_max_age = None
-    if not ping_meta_max_age or ping_meta_max_age <= 0:
-        ping_interval = max(
-            1,
-            _safe_int(current_app.config.get("PING_POLL_INTERVAL_SECONDS"), 3),
-        )
-        ping_meta_max_age = float(max(10, ping_interval * 3))
+    ping_meta_max_age = get_ping_status_max_age_seconds(current_app.config)
 
     if device_lookup and latency_threshold > 0:
-        latest_ping_subquery = (
-            db.session.query(
-                DevicePingSample.device_id.label("device_id"),
-                func.max(DevicePingSample.collected_at).label("latest_collected_at"),
+        for device in device_rows:
+            ping_state = build_device_ping_snapshot(
+                device,
+                max_age_seconds=ping_meta_max_age,
+                now=now_utc,
             )
-            .filter(DevicePingSample.device_id.in_(tuple(device_lookup.keys())))
-            .group_by(DevicePingSample.device_id)
-            .subquery()
-        )
-        latest_ping_rows = (
-            db.session.query(
-                DevicePingSample.device_id,
-                DevicePingSample.success,
-                DevicePingSample.latency_ms,
-                DevicePingSample.collected_at,
-            )
-            .join(
-                latest_ping_subquery,
-                and_(
-                    DevicePingSample.device_id == latest_ping_subquery.c.device_id,
-                    DevicePingSample.collected_at
-                    == latest_ping_subquery.c.latest_collected_at,
-                ),
-            )
-            .all()
-        )
-        seen_latency_device_ids: set[int] = set()
-        for row in latest_ping_rows:
-            device_id = int(row.device_id)
-            if device_id in seen_latency_device_ids:
+            if ping_state.success is not True:
                 continue
-            seen_latency_device_ids.add(device_id)
-            if row.success is not True:
+            if not isinstance(ping_state.latency_ms, (int, float)):
                 continue
-            if not isinstance(row.latency_ms, (int, float)):
+            if float(ping_state.latency_ms) <= float(latency_threshold):
                 continue
-            if float(row.latency_ms) <= float(latency_threshold):
-                continue
-            if row.collected_at:
-                age_seconds = (now_utc - row.collected_at).total_seconds()
-                if age_seconds > float(ping_meta_max_age):
-                    continue
-            meta = device_lookup.get(device_id)
+            meta = device_lookup.get(int(device.id))
             if not meta:
                 continue
             site_id = int(meta.get("site_id") or 0)
@@ -763,7 +727,7 @@ def _build_dashboard_data() -> dict[str, object]:
             )
             impacted = site_impacted_devices.get(site_id)
             if impacted is not None:
-                impacted.add(device_id)
+                impacted.add(int(device.id))
             site_entry["equipment_issues"].append(
                 {
                     "kind": "latency",
@@ -773,9 +737,9 @@ def _build_dashboard_data() -> dict[str, object]:
                     "detail_url": meta.get("detail_url"),
                     "summary": (
                         f"{meta.get('name')} high latency "
-                        f"({round(float(row.latency_ms), 1)} ms)"
+                        f"({round(float(ping_state.latency_ms), 1)} ms)"
                     ),
-                    "latency_ms": float(row.latency_ms),
+                    "latency_ms": float(ping_state.latency_ms),
                 }
             )
 

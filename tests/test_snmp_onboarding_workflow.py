@@ -132,7 +132,7 @@ class SnmpOnboardingWorkflowTests(unittest.TestCase):
             ), patch(
                 "yaar.routes.devices._queue_device_poll_job",
                 return_value=True,
-            ):
+            ) as queue_mock:
                 with self.app.test_request_context(
                     "/device_manager/snmp_test",
                     method="POST",
@@ -190,6 +190,10 @@ class SnmpOnboardingWorkflowTests(unittest.TestCase):
                 )
                 enroll_payload = enroll_http.get_json()
                 self.assertTrue(enroll_payload.get("ok"))
+                self.assertTrue(
+                    queue_mock.called,
+                    msg="SNMPv2 onboarding should queue the initial monitoring poll.",
+                )
                 device = Device.query.filter_by(ip_address="192.0.2.10").first()
                 self.assertIsNotNone(device)
                 self.assertEqual(device.alive_check_method, "snmpv2")
@@ -208,7 +212,7 @@ class SnmpOnboardingWorkflowTests(unittest.TestCase):
             ), patch(
                 "yaar.routes.devices._queue_device_poll_job",
                 return_value=True,
-            ):
+            ) as queue_mock:
                 with self.app.test_request_context(
                     "/device_manager/snmp_preview",
                     method="POST",
@@ -261,6 +265,10 @@ class SnmpOnboardingWorkflowTests(unittest.TestCase):
                 )
                 enroll_payload = enroll_http.get_json()
                 self.assertTrue(enroll_payload.get("ok"))
+                self.assertTrue(
+                    queue_mock.called,
+                    msg="SNMPv3 onboarding should queue the initial monitoring poll.",
+                )
                 device = Device.query.filter_by(ip_address="192.0.2.11").first()
                 self.assertIsNotNone(device)
                 self.assertEqual(device.alive_check_method, "snmpv3")

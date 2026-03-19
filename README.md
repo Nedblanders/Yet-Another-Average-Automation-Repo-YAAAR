@@ -3,6 +3,7 @@
 ## Prerequisites
 - Python 3.11+ (recommended)
 - Optional: Docker (for Redis, recommended)
+- PostgreSQL is the recommended production database; SQLite is fine for local development and single-host evaluation.
 
 ## 1) Create and activate the virtual environment
 ```powershell
@@ -96,6 +97,14 @@ python .\run.py
 python .\poller.py
 ```
 
+Poller deployments can also run on a separate host from the web app. In production, use `POLLER_ROLE`, `POLLER_NODE_ID`, `POLLER_NODE_NAME`, and `POLLER_GROUP` / `POLLER_GROUPS` to split scheduler and worker responsibilities and to pin remote OT devices to the correct poller group.
+
+Recommended deployment modes:
+
+- Development: one host, one web app, one poller.
+- Production: web app on one host, one or more poller nodes on separate hosts.
+- OT/IT split: deploy a poller inside the OT segment and assign devices to an OT poller group so the web server does not need direct device reachability.
+
 ## Script execution sandbox defaults
 Script execution remains gated and disabled by default:
 
@@ -131,6 +140,7 @@ Paste the full line (for example `ssh-ed25519 AAAA...`) into the `Public key` fi
 - SNMP decrypt warnings: ensure `YAAR_MASTER_KEY` or `community_key` is set.
 - Real-time UI not updating: run `.\docker_management.ps1 --check` and confirm Redis container is running and port mapping exists.
 - Broker health check: `GET /api/health/broker` returns `200` when healthy, `503` when unhealthy.
+- Polling appears stale: confirm the poller node is running, the node heartbeat is updating, and device poller-group membership matches the poller host.
 - Increase logging detail:
 ```ini
 [logging]
@@ -141,6 +151,22 @@ level = DEBUG
 ```ini
 [snmp]
 scrape_interval_seconds = 20
+inventory_interval_seconds = 300
+poll_stagger_enabled = true
 timeout_seconds = 4
 retries = 1
 ```
+
+## Poller configuration notes
+Use the poller settings in `Config.ini` or `Config.local.ini` to control runtime behavior:
+
+- `POLLER_ROLE` - scheduler, worker, or all-in-one
+- `POLLER_GROUP` and `POLLER_GROUPS` - device placement for remote or segmented sites
+- `POLL_JOB_LEASE_SECONDS` - job claim lease window
+- `SCHEDULER_LEASE_SECONDS` - leader lease for enqueueing cycles
+- `SNMP_SCRAPE_INTERVAL` - telemetry cadence
+- `SNMP_INVENTORY_INTERVAL_SECONDS` - inventory cadence
+- `PING_POLL_INTERVAL_SECONDS` - reachability cadence
+- `PING_FAILURES_OFFLINE_THRESHOLD` - consecutive ping failures before a device is treated as offline
+
+For production, keep telemetry lightweight and let inventory run on a slower cadence. Inventory and manual walks now use bulk walking where the target supports it, while scalar telemetry remains GET-based. This reduces the risk that a slow walk blocks fresh SNMP status updates.

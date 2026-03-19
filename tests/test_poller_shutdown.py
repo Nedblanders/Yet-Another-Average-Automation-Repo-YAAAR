@@ -1,6 +1,58 @@
+import importlib.util
+import sys
+import types
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+
+
+def _missing_module(module_name: str) -> bool:
+    try:
+        return importlib.util.find_spec(module_name) is None
+    except (ImportError, ValueError):
+        return module_name not in sys.modules
+
+
+if _missing_module("flask_socketio"):
+    flask_socketio_stub = types.ModuleType("flask_socketio")
+
+    class SocketIO:  # pragma: no cover - local test shim
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def init_app(self, *args, **kwargs):
+            pass
+
+        def on(self, *args, **kwargs):
+            def _decorator(func):
+                return func
+
+            return _decorator
+
+        def emit(self, *args, **kwargs):
+            return None
+
+    def emit(*args, **kwargs):  # pragma: no cover - local test shim
+        return None
+
+    def join_room(*args, **kwargs):  # pragma: no cover - local test shim
+        return None
+
+    flask_socketio_stub.SocketIO = SocketIO
+    flask_socketio_stub.emit = emit
+    flask_socketio_stub.join_room = join_room
+    sys.modules["flask_socketio"] = flask_socketio_stub
+
+
+if _missing_module("ping3"):
+    ping3_stub = types.ModuleType("ping3")
+
+    def ping(*args, **kwargs):  # pragma: no cover - local test shim
+        return None
+
+    ping3_stub.ping = ping
+    sys.modules["ping3"] = ping3_stub
+
 
 import poller
 

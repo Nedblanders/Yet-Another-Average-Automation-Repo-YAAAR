@@ -135,6 +135,7 @@ class DeviceForm(FlaskForm):
     """Device create/update form."""
 
     HOSTNAME_RE = r"^[A-Za-z0-9._-]+$"
+    POLLER_GROUP_RE = r"^[A-Za-z0-9._:-]+$"
     SAFE_TEXT_RE = r"^[A-Za-z0-9 ._()/,:;+=#@&\[\]%'-]+$"
     SAFE_TEXT_MESSAGE = (
         "may include letters, numbers, space, and . _ ( ) / , : ; + = # @ & [ ] % ' -."
@@ -303,6 +304,18 @@ class DeviceForm(FlaskForm):
         validators=[DataRequired()],
         default="ping",
     )
+    poller_group = StringField(
+        "Poller group",
+        validators=[
+            Optional(),
+            Length(max=64),
+            Regexp(
+                POLLER_GROUP_RE,
+                message="Poller group may include letters, numbers, ., _, :, -.",
+            ),
+        ],
+        default="default",
+    )
     snmp_port = IntegerField(
         "SNMP port",
         validators=[Optional(), NumberRange(min=1, max=65535)],
@@ -466,13 +479,18 @@ class SnmpSettingsForm(FlaskForm):
 class SnmpDefaultsForm(FlaskForm):
     ping_interval_seconds = IntegerField(
         "Ping polling interval (seconds)",
-        validators=[Optional(), NumberRange(min=1, max=86400)],
+        validators=[Optional(), NumberRange(min=2, max=86400)],
         default=3,
     )
     ping_timeout_seconds = IntegerField(
         "Ping timeout (seconds)",
         validators=[Optional(), NumberRange(min=1, max=60)],
         default=1,
+    )
+    ping_failures_offline_threshold = IntegerField(
+        "Offline after ping failures",
+        validators=[Optional(), NumberRange(min=1, max=20)],
+        default=3,
     )
     scrape_interval_seconds = IntegerField(
         "SNMP polling interval (seconds)",
@@ -489,7 +507,7 @@ class SnmpDefaultsForm(FlaskForm):
     )
     timeout_seconds = IntegerField(
         "SNMP timeout (seconds)",
-        validators=[Optional(), NumberRange(min=1, max=60)],
+        validators=[Optional(), NumberRange(min=1, max=120)],
     )
     retries = IntegerField(
         "SNMP retries",
@@ -545,6 +563,7 @@ class SnmpDefaultsForm(FlaskForm):
         validators=[Optional(), Length(max=64)],
     )
     scheduler_enabled = BooleanField("Enable SNMP scheduler")
+    poll_stagger_enabled = BooleanField("Stagger device polls across interval")
     submit = SubmitField("Save default settings")
 
     def validate_ping_timeout_seconds(self, field):

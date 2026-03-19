@@ -148,6 +148,13 @@
                 <div class="text-danger small">{{ device_form.alive_check_method.errors[0] }}</div>
               {% endif %}
             </div>
+            <div class="col-12 col-md-4">
+              <label class="form-label" for="{{ device_form.poller_group.id }}">{{ device_form.poller_group.label.text }}</label>
+              {{ device_form.poller_group(class="form-control", placeholder="default") }}
+              {% if device_form.poller_group.errors %}
+                <div class="text-danger small">{{ device_form.poller_group.errors[0] }}</div>
+              {% endif %}
+            </div>
 
             {% set snmp_placeholder = "Leave blank to keep existing" if (device.snmp_secret_id or device.snmp_community_encrypted) else "Required for SNMPv2" %}
             <div class="col-12 col-md-4" data-snmpv2-fields>

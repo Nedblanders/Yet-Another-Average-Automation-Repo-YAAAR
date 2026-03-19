@@ -226,6 +226,11 @@ def apply_app_config(app, config: ConfigParser) -> None:
         engine_options["connect_args"] = connect_args
         engine_options.setdefault("pool_pre_ping", True)
         app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
+    else:
+        engine_options = dict(app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {}))
+        engine_options.setdefault("pool_pre_ping", True)
+        engine_options.setdefault("pool_recycle", 1800)
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
 
     app.config["SERVER_HOST"] = _get_str(config, "server", "host", "127.0.0.1")
     app.config["SERVER_PORT"] = _get_int(config, "server", "port", 5000)
@@ -236,8 +241,9 @@ def apply_app_config(app, config: ConfigParser) -> None:
     app.config["SNMP_WALK_SCHEDULER_INTERVAL_SECONDS"] = _get_int(
         config, "snmp", "walk_scheduler_interval_seconds", 300
     )
-    app.config["PING_POLL_INTERVAL_SECONDS"] = _get_int(
-        config, "snmp", "ping_interval_seconds", 3
+    app.config["PING_POLL_INTERVAL_SECONDS"] = max(
+        2,
+        _get_int(config, "snmp", "ping_interval_seconds", 3),
     )
     app.config["PING_TIMEOUT_SECONDS"] = _get_int(
         config, "snmp", "ping_timeout_seconds", 1
@@ -250,6 +256,10 @@ def apply_app_config(app, config: ConfigParser) -> None:
     )
     app.config["PING_SUMMARY_MAX_AGE_SECONDS"] = _get_float(
         config, "snmp", "ping_summary_max_age_seconds", 0
+    )
+    app.config["PING_FAILURES_OFFLINE_THRESHOLD"] = max(
+        1,
+        _get_int(config, "snmp", "ping_failures_offline_threshold", 3),
     )
     app.config["LATENCY_HIGH_THRESHOLD_MS"] = _get_int(
         config, "snmp", "latency_high_threshold_ms", 50
@@ -267,8 +277,20 @@ def apply_app_config(app, config: ConfigParser) -> None:
         config, "snmp", "timeout_seconds", 1
     )
     app.config["SNMP_RETRIES"] = _get_int(config, "snmp", "retries", 1)
+    app.config["SNMP_INVENTORY_TIMEOUT_SECONDS"] = _get_int(
+        config, "snmp", "inventory_timeout_seconds", 0
+    )
+    app.config["SNMP_INVENTORY_RETRIES"] = _get_int(
+        config, "snmp", "inventory_retries", -1
+    )
+    app.config["SNMP_INVENTORY_INTERVAL_SECONDS"] = _get_int(
+        config, "snmp", "inventory_interval_seconds", 900
+    )
     app.config["POLL_MAX_WORKERS"] = _get_int(
         config, "snmp", "poll_max_workers", 0
+    )
+    app.config["PING_MAX_WORKERS"] = _get_int(
+        config, "snmp", "ping_max_workers", 0
     )
     app.config["POLL_GLOBAL_MAX_CONCURRENCY"] = _get_int(
         config, "snmp", "poll_global_max_concurrency", 0
@@ -285,6 +307,33 @@ def apply_app_config(app, config: ConfigParser) -> None:
     app.config["DB_WRITE_RETRY_DELAY_SECONDS"] = _get_int(
         config, "snmp", "db_write_retry_delay_seconds", 1
     )
+    app.config["POLL_JOB_LEASE_SECONDS"] = _get_int(
+        config, "snmp", "poll_job_lease_seconds", 300
+    )
+    app.config["POLLER_STALE_RECOVERY_INTERVAL_SECONDS"] = _get_int(
+        config, "snmp", "poller_stale_recovery_interval_seconds", 30
+    )
+    app.config["POLLER_HEARTBEAT_SECONDS"] = _get_int(
+        config, "snmp", "poller_heartbeat_seconds", 15
+    )
+    app.config["SCHEDULER_LEASE_SECONDS"] = _get_int(
+        config, "snmp", "scheduler_lease_seconds", 45
+    )
+    app.config["POLLER_ROLE"] = _get_str(
+        config, "snmp", "poller_role", "all"
+    ).strip().lower()
+    app.config["POLLER_NODE_ID"] = _get_str(
+        config, "snmp", "poller_node_id", ""
+    ).strip()
+    app.config["POLLER_NODE_NAME"] = _get_str(
+        config, "snmp", "poller_node_name", ""
+    ).strip()
+    app.config["POLLER_GROUP"] = _get_str(
+        config, "snmp", "poller_group", "default"
+    ).strip() or "default"
+    app.config["POLLER_GROUPS"] = _parse_csv(
+        _get_str(config, "snmp", "poller_groups", "")
+    )
     app.config["MAINTENANCE_WINDOW_START"] = _get_str(
         config, "snmp", "maintenance_window_start", "22:00"
     )
@@ -296,6 +345,9 @@ def apply_app_config(app, config: ConfigParser) -> None:
     )
     app.config["SNMP_SCHEDULER_ENABLED"] = _get_bool(
         config, "snmp", "scheduler_enabled", True
+    )
+    app.config["POLL_STAGGER_ENABLED"] = _get_bool(
+        config, "snmp", "poll_stagger_enabled", True
     )
     app.config["SNMP_TEMPERATURE_OIDS"] = _parse_csv(
         _get_str(config, "snmp", "temperature_oids", "")
