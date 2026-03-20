@@ -45,6 +45,8 @@ class SandboxExecutionRequest:
     targets: list[ExecutionTarget]
     requested_by: int | None
     wrapper_name: str = "cisco"
+    dry_run_override: bool | None = None
+    max_concurrency_override: int | None = None
 
 
 @dataclass(frozen=True)
@@ -62,7 +64,8 @@ class SandboxExecutionResult:
     command_preview: str
 
 
-ExecutionOutputHandler = Callable[[str, str], None]
+ExecutionOutputHandler = Callable[[str, str, ExecutionTarget | None], None]
+ExecutionStatusHandler = Callable[[ExecutionTarget, str, str | None], None]
 
 
 def new_execution_id() -> str:
@@ -142,11 +145,26 @@ def _safe_emit_output(
     output_handler: ExecutionOutputHandler | None,
     stream_name: str,
     line: str,
+    target: ExecutionTarget | None = None,
 ) -> None:
     if not output_handler:
         return
     try:
-        output_handler(stream_name, line)
+        output_handler(stream_name, line, target)
+    except Exception:
+        return
+
+
+def _safe_emit_status(
+    status_handler: ExecutionStatusHandler | None,
+    target: ExecutionTarget,
+    status: str,
+    message: str | None = None,
+) -> None:
+    if not status_handler:
+        return
+    try:
+        status_handler(target, status, message)
     except Exception:
         return
 
@@ -197,6 +215,7 @@ def _run_cisco_wrapper_target(
     connect_timeout_seconds: int,
     command_timeout_seconds: int,
     output_handler: ExecutionOutputHandler | None,
+    status_handler: ExecutionStatusHandler | None,
 ) -> dict[str, object]:
     """Execute a single target via a Cisco-style Paramiko shell session."""
     host = (target.host or "").strip()
@@ -211,6 +230,7 @@ def _run_cisco_wrapper_target(
             "ok": False,
             "host": host,
             "port": port,
+            "device_id": target.device_id,
             "hostname": display_host,
             "error": "Target host is required.",
             "commands": command_outputs,
@@ -221,6 +241,7 @@ def _run_cisco_wrapper_target(
             "ok": False,
             "host": host,
             "port": port,
+            "device_id": target.device_id,
             "hostname": display_host,
             "error": "SSH username and password are required for this target.",
             "commands": command_outputs,
@@ -235,6 +256,7 @@ def _run_cisco_wrapper_target(
                 "ok": False,
                 "host": host,
                 "port": port,
+                "device_id": target.device_id,
                 "hostname": display_host,
                 "error": "Approved SSH host key is required for execution.",
                 "commands": command_outputs,
@@ -251,14 +273,22 @@ def _run_cisco_wrapper_target(
             output_handler,
             "stdout",
             f"[host-key] validation disabled for {host}:{port}",
+            target,
         )
     shell: paramiko.Channel | None = None
 
     try:
+        _safe_emit_status(
+            status_handler,
+            target,
+            "connecting",
+            f"Connecting to {host}:{port}.",
+        )
         _safe_emit_output(
             output_handler,
             "stdout",
             f"[connect] {host}:{port} as {username}",
+            target,
         )
         client.connect(
             host,
@@ -281,25 +311,44 @@ def _run_cisco_wrapper_target(
             output_handler,
             "stdout",
             f"[connected] {resolved_hostname} ({host}:{port})",
+            target,
         )
 
         if dry_run:
             message = "Credential validation succeeded."
+            _safe_emit_status(
+                status_handler,
+                target,
+                "completed",
+                message,
+            )
             _safe_emit_output(
                 output_handler,
                 "stdout",
                 f"[dry-run] {resolved_hostname}: credentials verified.",
+                target,
             )
             return {
                 "ok": True,
                 "host": host,
                 "port": port,
+                "device_id": target.device_id,
                 "hostname": resolved_hostname,
                 "error": None,
                 "commands": command_outputs,
                 "message": message,
             }
 
+        _safe_emit_status(
+            status_handler,
+            target,
+            "running",
+            (
+                f"Executing {len(commands)} command(s)."
+                if commands
+                else "No commands queued for execution."
+            ),
+        )
         send_cmd(shell, "terminal length 0", timeout=2)
         for command in commands:
             clean_command = str(command).strip()
@@ -310,6 +359,7 @@ def _run_cisco_wrapper_target(
                 output_handler,
                 "stdout",
                 f"[{resolved_hostname}]$ {masked_command}",
+                target,
             )
             command_output = send_cmd(
                 shell,
@@ -329,32 +379,49 @@ def _run_cisco_wrapper_target(
                         output_handler,
                         "stdout",
                         f"[{resolved_hostname}] {line}",
+                        target,
                     )
 
+        completion_message = (
+            "Completed command execution."
+            if command_outputs
+            else "No commands were executed."
+        )
+        _safe_emit_status(
+            status_handler,
+            target,
+            "completed",
+            completion_message,
+        )
         return {
             "ok": True,
             "host": host,
             "port": port,
+            "device_id": target.device_id,
             "hostname": resolved_hostname,
             "error": None,
             "commands": command_outputs,
-            "message": (
-                "Completed command execution."
-                if command_outputs
-                else "No commands were executed."
-            ),
+            "message": completion_message,
         }
     except Exception as exc:
         message = str(exc) or exc.__class__.__name__
+        _safe_emit_status(
+            status_handler,
+            target,
+            "failed",
+            message,
+        )
         _safe_emit_output(
             output_handler,
             "stderr",
             f"[{host}:{port}] {message}",
+            target,
         )
         return {
             "ok": False,
             "host": host,
             "port": port,
+            "device_id": target.device_id,
             "hostname": display_host,
             "error": message,
             "commands": command_outputs,
@@ -376,6 +443,7 @@ def _run_wrapper_execution(
     request: SandboxExecutionRequest,
     config: Mapping[str, object],
     output_handler: ExecutionOutputHandler | None = None,
+    status_handler: ExecutionStatusHandler | None = None,
 ) -> SandboxExecutionResult:
     """Execute request using wrapper-based SSH runtime."""
     wrapper = (request.wrapper_name or "cisco").strip().lower() or "cisco"
@@ -384,7 +452,11 @@ def _run_wrapper_execution(
             f"Unsupported script wrapper '{wrapper}'. Only 'cisco' is currently supported."
         )
 
-    dry_run = bool(config.get("SCRIPT_SANDBOX_DRY_RUN", True))
+    dry_run = (
+        bool(request.dry_run_override)
+        if request.dry_run_override is not None
+        else bool(config.get("SCRIPT_SANDBOX_DRY_RUN", True))
+    )
     require_host_key_approval = bool(
         config.get("SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL", True)
     )
@@ -395,7 +467,10 @@ def _run_wrapper_execution(
         config.get("SCRIPT_SANDBOX_SSH_COMMAND_TIMEOUT_SECONDS", 8) or 8
     )
     max_concurrent_targets = int(
-        config.get("SCRIPT_SANDBOX_SSH_MAX_CONCURRENCY", 4) or 4
+        request.max_concurrency_override
+        if isinstance(request.max_concurrency_override, int)
+        and request.max_concurrency_override > 0
+        else config.get("SCRIPT_SANDBOX_SSH_MAX_CONCURRENCY", 4) or 4
     )
     max_workers = max(1, min(max_concurrent_targets, max(len(request.targets), 1)))
     command_preview = _preview_wrapper_command(request, dry_run=dry_run)
@@ -414,6 +489,7 @@ def _run_wrapper_execution(
                     connect_timeout_seconds=connect_timeout_seconds,
                     command_timeout_seconds=command_timeout_seconds,
                     output_handler=output_handler,
+                    status_handler=status_handler,
                 )
                 for target in request.targets
             ]
@@ -482,6 +558,7 @@ def launch_sandbox_execution(
     request: SandboxExecutionRequest,
     config: Mapping[str, object],
     output_handler: ExecutionOutputHandler | None = None,
+    status_handler: ExecutionStatusHandler | None = None,
 ) -> SandboxExecutionResult:
     """Launch wrapper-based SSH execution (Cisco default)."""
     runtime = str(config.get("SCRIPT_SANDBOX_RUNTIME", "wrapper")).strip().lower()
@@ -495,4 +572,5 @@ def launch_sandbox_execution(
         request,
         config,
         output_handler=output_handler,
+        status_handler=status_handler,
     )

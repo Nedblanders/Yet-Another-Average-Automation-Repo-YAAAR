@@ -43,6 +43,7 @@ from yaar.models import (
     DeviceSnmpSample,
     DeviceSnmpWalk,
     DeviceRoute,
+    ScriptExecution,
     Site,
     SiteElement,
 )
@@ -3141,6 +3142,94 @@ def device_detail(device_id: int):
     if stale_interface_count:
         alert_messages.append(f"{stale_interface_count} stale interface entries")
 
+    recent_script_executions: list[dict[str, object]] = []
+    recent_execution_runs = (
+        ScriptExecution.query.order_by(ScriptExecution.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    for run in recent_execution_runs:
+        device_target = None
+        for target in run.device_targets if isinstance(run.device_targets, list) else []:
+            if not isinstance(target, dict):
+                continue
+            try:
+                target_device_id = int(target.get("device_id"))
+            except (TypeError, ValueError):
+                continue
+            if target_device_id == device.id:
+                device_target = target
+                break
+        if device_target is None:
+            continue
+        output_summary = run.output_summary if isinstance(run.output_summary, dict) else {}
+        result_target = None
+        for target in output_summary.get("targets") if isinstance(output_summary.get("targets"), list) else []:
+            if not isinstance(target, dict):
+                continue
+            try:
+                target_device_id = int(target.get("device_id"))
+            except (TypeError, ValueError):
+                continue
+            if target_device_id == device.id:
+                result_target = target
+                break
+        result_ok = (
+            bool(result_target.get("ok"))
+            if isinstance(result_target, dict) and "ok" in result_target
+            else None
+        )
+        overall_status = str(run.status or "unknown").strip().lower()
+        if result_ok is True:
+            device_status_label = "Completed"
+            device_status_class = "text-bg-success"
+        elif result_ok is False:
+            device_status_label = "Failed"
+            device_status_class = "text-bg-danger"
+        elif overall_status in {"completed"}:
+            device_status_label = "Completed"
+            device_status_class = "text-bg-success"
+        elif overall_status in {"failed"}:
+            device_status_label = "Failed"
+            device_status_class = "text-bg-danger"
+        elif overall_status in {"archive", "archived"}:
+            device_status_label = "Archived"
+            device_status_class = "text-bg-dark"
+        else:
+            device_status_label = overall_status.replace("_", " ").title() or "Unknown"
+            device_status_class = "text-bg-secondary"
+        recent_script_executions.append(
+            {
+                "id": run.id,
+                "execution_id": run.execution_id,
+                "script_name": run.script_name,
+                "script_version": run.script_version,
+                "created_at": run.created_at,
+                "duration_seconds": run.duration_seconds,
+                "runtime": run.runtime,
+                "exit_code": run.exit_code,
+                "status_label": device_status_label,
+                "status_class": device_status_class,
+                "credential_source": device_target.get("credential_source"),
+                "effective_username": device_target.get("effective_username"),
+                "message": (
+                    str(result_target.get("message") or "").strip()
+                    if isinstance(result_target, dict)
+                    else ""
+                ),
+                "command_count": (
+                    len(result_target.get("commands"))
+                    if isinstance(result_target, dict)
+                    and isinstance(result_target.get("commands"), list)
+                    else run.command_count
+                ),
+                "history_link": url_for("main.history", device_id=device.id)
+                + f"#history-run-{run.id}",
+            }
+        )
+        if len(recent_script_executions) >= 6:
+            break
+
     return render_template(
         "device_detail.html",
         device=device,
@@ -3193,6 +3282,7 @@ def device_detail(device_id: int):
         latency_refresh_seconds=latency_refresh_seconds,
         site_placement=site_placement,
         interfaces_stale=any_interface_stale,
+        recent_script_executions=recent_script_executions,
     )
 
 

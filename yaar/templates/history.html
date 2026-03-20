@@ -1,16 +1,42 @@
 {% extends 'base.html' %}
 {% block title %}History{% endblock %}
 
+{% block head %}
+  {{ super() }}
+  <style nonce="{{ csp_nonce }}">
+    tr[id^="history-run-"]:target {
+      outline: 2px solid rgba(13, 110, 253, 0.45);
+      outline-offset: -2px;
+      background-color: rgba(13, 110, 253, 0.08);
+    }
+  </style>
+{% endblock %}
+
 {% block main %}
   <div class="container">
     <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
     <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
       <div>
         <h1 class="mb-1">Execution History</h1>
-        <p class="text-muted mb-0">Review script runs, targets, and output.</p>
+        <p class="text-muted mb-0">
+          {% if history_device %}
+            Review script runs, targets, and output for {{ history_device.hostname }}.
+          {% else %}
+            Review script runs, targets, and output.
+          {% endif %}
+        </p>
       </div>
       <div class="small text-muted">{{ execution_runs|length }} records</div>
     </div>
+
+    {% if history_device %}
+      <div class="alert alert-info py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="small mb-0">
+          Filtered to executions that included <strong>{{ history_device.hostname }}</strong>.
+        </div>
+        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.history') }}">Clear filter</a>
+      </div>
+    {% endif %}
 
     {% if execution_runs %}
       <div class="card shadow-sm">
@@ -43,6 +69,7 @@
                     {% set status_badge = 'text-bg-secondary' %}
                   {% endif %}
                   <tr
+                    id="history-run-{{ run.id }}"
                     data-history-row
                     data-history-key="run-{{ run.id }}"
                     data-execution-row-id="{{ run.id }}"

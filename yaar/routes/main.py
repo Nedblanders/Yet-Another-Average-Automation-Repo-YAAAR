@@ -1160,6 +1160,91 @@ def broker_health():
     return jsonify(health), 200 if health.get("ok") else 503
 
 
+def _serialize_script_launcher_script(script: Script) -> dict[str, object] | None:
+    comments = script.comments if isinstance(script.comments, dict) else {}
+    doc_type = str(comments.get("doc_type") or "").strip().lower()
+    if doc_type == "config":
+        return None
+    wrapper_name = _script_wrapper_name(script)
+    if wrapper_name != "cisco":
+        return None
+    commands_text = script.commands or ""
+    commands = normalize_commands(commands_text)
+    return {
+        "id": script.id,
+        "name": script.name,
+        "description": script.description or "",
+        "category": script.category or "",
+        "version": script.version,
+        "status": script.status,
+        "review_status": script.review_status,
+        "approved_for_execution": _is_script_approved_for_execution(script),
+        "reviewed_at": script.reviewed_at.isoformat() if script.reviewed_at else None,
+        "updated_at": script.updated_at.isoformat() if script.updated_at else None,
+        "wrapper_name": wrapper_name,
+        "commands_preview": commands_text,
+        "command_count": len(commands),
+        "line_count": len(commands_text.splitlines()) if commands_text else 0,
+    }
+
+
+def _serialize_script_launcher_device(
+    device: Device,
+    *,
+    ping_summary_max_age: float,
+) -> dict[str, object]:
+    ping_state = build_device_ping_snapshot(
+        device,
+        max_age_seconds=ping_summary_max_age,
+    )
+    if ping_state.online is True:
+        connectivity_state = "online"
+        connectivity_label = "Online"
+    elif ping_state.online is False:
+        connectivity_state = "offline"
+        connectivity_label = "Offline"
+    else:
+        connectivity_state = "unknown"
+        connectivity_label = "Unknown"
+    return {
+        "id": device.id,
+        "hostname": device.hostname,
+        "ip_address": device.ip_address,
+        "site": device.site.name if device.site else "Unassigned",
+        "status": device.status or "Unknown",
+        "manufacturer": device.manufacturer or "",
+        "model": device.model or "",
+        "script_execution_enabled": bool(device.script_execution_enabled),
+        "ssh_username": device.ssh_username or "",
+        "has_ssh_password": bool(device.ssh_password_secret_id),
+        "connectivity_state": connectivity_state,
+        "connectivity_label": connectivity_label,
+        "last_ping_success": ping_state.success,
+        "last_ping_latency_ms": (
+            round(float(ping_state.latency_ms), 2)
+            if isinstance(ping_state.latency_ms, (int, float))
+            else None
+        ),
+        "recent_ping_failures": int(ping_state.consecutive_failures or 0),
+        "last_ping_result_at": (
+            ping_state.last_result_at.isoformat() if ping_state.last_result_at else None
+        ),
+        "search_text": " ".join(
+            part
+            for part in (
+                device.hostname,
+                device.ip_address,
+                device.site.name if device.site else "Unassigned",
+                device.status,
+                connectivity_label,
+                device.manufacturer,
+                device.model,
+            )
+            if part
+        ).lower(),
+    }
+
+
 @bp.route("/script_launcher")
 def script_launcher():
     execution_enabled = bool(
@@ -1171,46 +1256,23 @@ def script_launcher():
         docker_message=docker_message,
         execution_mode=_current_sandbox_mode(),
     )
-    scripts: list[dict[str, object]] = []
     all_scripts = Script.query.order_by(Script.updated_at.desc(), Script.name.asc()).all()
+    scripts: list[dict[str, object]] = []
     for script in all_scripts:
-        comments = script.comments if isinstance(script.comments, dict) else {}
-        doc_type = str(comments.get("doc_type") or "").strip().lower()
-        if doc_type == "config":
-            continue
-        wrapper_name = _script_wrapper_name(script)
-        if wrapper_name != "cisco":
-            continue
-        scripts.append(
-            {
-                "id": script.id,
-                "name": script.name,
-                "version": script.version,
-                "status": script.status,
-                "review_status": script.review_status,
-                "approved_for_execution": _is_script_approved_for_execution(script),
-                "updated_at": script.updated_at.isoformat() if script.updated_at else None,
-                "wrapper_name": wrapper_name,
-                "commands_preview": script.commands or "",
-            }
-        )
+        serialized = _serialize_script_launcher_script(script)
+        if serialized:
+            scripts.append(serialized)
     enabled_devices = (
         Device.query.filter_by(script_execution_enabled=True)
         .order_by(Device.hostname.asc())
         .all()
     )
+    ping_summary_max_age = get_ping_status_max_age_seconds(current_app.config)
     devices = [
-        {
-            "id": device.id,
-            "hostname": device.hostname,
-            "ip_address": device.ip_address,
-            "site": device.site.name if device.site else None,
-            "status": device.status or "Unknown",
-            "manufacturer": device.manufacturer or "",
-            "script_execution_enabled": bool(device.script_execution_enabled),
-            "ssh_username": device.ssh_username or "",
-            "has_ssh_password": bool(device.ssh_password_secret_id),
-        }
+        _serialize_script_launcher_device(
+            device,
+            ping_summary_max_age=ping_summary_max_age,
+        )
         for device in enabled_devices
     ]
     can_manage_devices = bool(
@@ -1300,11 +1362,69 @@ def _resolve_execution_commands(
     return script, commands, wrapper_name
 
 
+def _normalize_device_credential_overrides(
+    raw_value: Any,
+) -> dict[int, dict[str, object]]:
+    overrides: dict[int, dict[str, object]] = {}
+    items: list[dict[str, Any]] = []
+    if isinstance(raw_value, list):
+        items = [item for item in raw_value if isinstance(item, dict)]
+    elif isinstance(raw_value, dict):
+        for key, value in raw_value.items():
+            if not isinstance(value, dict):
+                continue
+            item = dict(value)
+            item.setdefault("device_id", key)
+            items.append(item)
+    for item in items:
+        try:
+            device_id = int(item.get("device_id"))
+        except (TypeError, ValueError):
+            continue
+        if device_id <= 0:
+            continue
+        enabled_raw = item.get("enabled", item.get("use_override", True))
+        enabled = bool(enabled_raw)
+        username = str(item.get("username") or "").strip()
+        password = item.get("password")
+        overrides[device_id] = {
+            "enabled": enabled,
+            "username": username,
+            "password": str(password) if password is not None else "",
+        }
+    return overrides
+
+
+def _resolve_requested_concurrency(
+    payload: dict[str, Any],
+    *,
+    target_count: int,
+) -> tuple[str, int]:
+    mode = str(payload.get("concurrency_mode") or "").strip().lower()
+    limit_value = payload.get("concurrency_limit", payload.get("max_parallel_targets"))
+    if target_count <= 0:
+        return "all-at-once", 1
+    if mode in {"serial", "one-at-a-time", "one_at_a_time", "single"}:
+        return "one-at-a-time", 1
+    if mode in {"limited", "x-at-a-time", "x_at_a_time", "custom"}:
+        try:
+            limit = int(limit_value)
+        except (TypeError, ValueError):
+            raise ExecutionValidationError(
+                "Provide a valid concurrency limit for x-at-a-time execution."
+            ) from None
+        if limit < 1:
+            raise ExecutionValidationError("Concurrency limit must be at least 1.")
+        return "x-at-a-time", max(1, min(limit, target_count))
+    return "all-at-once", max(1, target_count)
+
+
 def _resolve_execution_targets(
     payload: dict[str, Any],
     *,
     require_host_key_approval: bool,
     actor_id: int | None,
+    allow_persist: bool = True,
 ) -> tuple[list[ExecutionTarget], list[dict[str, object]], int]:
     """Resolve execution targets from either explicit targets or device_ids."""
     device_ids = _to_int_list(payload.get("device_ids"))
@@ -1322,8 +1442,15 @@ def _resolve_execution_targets(
     provided_username = str(payload.get("ssh_username") or "").strip() or None
     raw_password = payload.get("ssh_password")
     provided_password = str(raw_password) if raw_password is not None else ""
+    device_overrides = _normalize_device_credential_overrides(
+        payload.get("device_credentials")
+    )
     persist_credentials = bool(payload.get("save_ssh_credentials"))
-    should_persist = persist_credentials and bool(provided_username or provided_password)
+    should_persist = (
+        allow_persist
+        and persist_credentials
+        and bool(provided_username or provided_password or device_overrides)
+    )
 
     devices = Device.query.filter(Device.id.in_(device_ids)).all()
     devices_by_id = {int(device.id): device for device in devices}
@@ -1340,6 +1467,14 @@ def _resolve_execution_targets(
     credential_errors: list[str] = []
     for device_id in device_ids:
         device = devices_by_id[device_id]
+        override = device_overrides.get(device.id) or {}
+        override_enabled = bool(override.get("enabled", True))
+        override_username = (
+            str(override.get("username") or "").strip() if override_enabled else ""
+        )
+        override_password = (
+            str(override.get("password") or "") if override_enabled else ""
+        )
         host = (device.ip_address or "").strip()
         if not host:
             raise ExecutionValidationError(
@@ -1354,8 +1489,13 @@ def _resolve_execution_targets(
                 f"Script execution is disabled for {device.hostname}. Ask an administrator to enable it."
             )
 
-        ssh_username = provided_username or (device.ssh_username or "").strip() or None
-        ssh_password = provided_password or (device.ssh_password or "")
+        ssh_username = (
+            override_username
+            or provided_username
+            or (device.ssh_username or "").strip()
+            or None
+        )
+        ssh_password = override_password or provided_password or (device.ssh_password or "")
         if not ssh_username or not ssh_password:
             credential_errors.append(device.hostname or host)
             continue
@@ -1385,18 +1525,38 @@ def _resolve_execution_targets(
                 "hostname": device.hostname,
                 "ip_address": host,
                 "port": target_port,
+                "site": device.site.name if device.site else "Unassigned",
+                "model": device.model,
                 "manufacturer": device.manufacturer,
                 "is_cisco": True,
                 "script_execution_enabled": bool(device.script_execution_enabled),
                 "has_approved_host_key": bool(approved_key),
+                "effective_username": ssh_username,
+                "credential_source": (
+                    "device-override"
+                    if override_username or override_password
+                    else "global"
+                    if provided_username or provided_password
+                    else "stored"
+                ),
             }
         )
         if should_persist:
-            if provided_username:
+            saved_any = False
+            if override_username:
+                device.ssh_username = override_username
+                saved_any = True
+            elif provided_username:
                 device.ssh_username = provided_username
-            if provided_password:
+                saved_any = True
+            if override_password:
+                device.ssh_password = override_password
+                saved_any = True
+            elif provided_password:
                 device.ssh_password = provided_password
-            persisted_credentials += 1
+                saved_any = True
+            if saved_any:
+                persisted_credentials += 1
 
     if credential_errors:
         rendered = ", ".join(credential_errors)
@@ -1587,6 +1747,7 @@ def _emit_script_execution_output(
     execution_id: str,
     stream: str,
     line: str,
+    target: ExecutionTarget | None = None,
 ) -> None:
     """Emit line-by-line script execution output to launcher clients."""
     socketio.emit(
@@ -1595,6 +1756,33 @@ def _emit_script_execution_output(
             "execution_id": execution_id,
             "stream": stream,
             "line": line,
+            "device_id": target.device_id if target else None,
+            "hostname": target.hostname if target else None,
+            "host": target.host if target else None,
+            "port": target.port if target else None,
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+        },
+    )
+
+
+def _emit_script_execution_target_status(
+    *,
+    execution_id: str,
+    target: ExecutionTarget,
+    status: str,
+    message: str | None = None,
+) -> None:
+    """Emit per-target execution status updates to launcher clients."""
+    socketio.emit(
+        "script_execution_target_status",
+        {
+            "execution_id": execution_id,
+            "device_id": target.device_id,
+            "hostname": target.hostname,
+            "host": target.host,
+            "port": target.port,
+            "status": status,
+            "message": message or "",
             "timestamp": datetime.utcnow().isoformat() + "Z",
         },
     )
@@ -1830,6 +2018,102 @@ def script_launcher_device_execution():
     )
 
 
+@bp.route("/api/script_launcher/test_credentials", methods=["POST"])
+@execution_enabled_required(response_mode="json")
+def script_launcher_test_credentials():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+    actor_id = current_user.id if current_user.is_authenticated else None
+    require_host_key_approval = bool(
+        current_app.config.get("SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL", True)
+    )
+    try:
+        targets, target_metadata, _updated_credentials = _resolve_execution_targets(
+            payload,
+            require_host_key_approval=require_host_key_approval,
+            actor_id=actor_id,
+            allow_persist=False,
+        )
+    except ExecutionValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    missing_approvals = _find_unapproved_targets(
+        targets,
+        require_approval=require_host_key_approval,
+    )
+    if missing_approvals:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": (
+                        "Credential test blocked. Approve SSH host keys for all targets "
+                        "before validating access."
+                    ),
+                    "targets": missing_approvals,
+                }
+            ),
+            403,
+        )
+
+    sandbox_request = SandboxExecutionRequest(
+        execution_id=new_execution_id(),
+        script_name="Credential verification",
+        commands=[],
+        targets=targets,
+        requested_by=actor_id,
+        wrapper_name="cisco",
+        dry_run_override=True,
+        max_concurrency_override=max(1, len(targets)),
+    )
+    try:
+        sandbox_result = launch_sandbox_execution(
+            sandbox_request,
+            current_app.config,
+        )
+    except SandboxExecutionError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 503
+
+    output_summary = _extract_execution_output_summary(sandbox_result.stdout) or {}
+    summary_targets = (
+        output_summary.get("targets")
+        if isinstance(output_summary.get("targets"), list)
+        else []
+    )
+    record_audit_event(
+        actor_id=actor_id,
+        event_type="execution_credentials_tested",
+        entity_type="script_execution",
+        details={
+            "execution_id": sandbox_request.execution_id,
+            "target_count": len(targets),
+            "successful_targets": sum(
+                1 for item in summary_targets if isinstance(item, dict) and item.get("ok")
+            ),
+            "failed_targets": sum(
+                1 for item in summary_targets if isinstance(item, dict) and not item.get("ok")
+            ),
+            "endpoint": request.endpoint,
+            "method": request.method,
+            "path": request.path,
+        },
+        ip_address=get_client_ip(),
+    )
+    return jsonify(
+        {
+            "ok": sandbox_result.ok,
+            "execution_id": sandbox_result.execution_id,
+            "target_count": len(targets),
+            "targets": target_metadata,
+            "stdout": sandbox_result.stdout,
+            "stderr": sandbox_result.stderr,
+            "output_summary": output_summary,
+            "duration_seconds": round(sandbox_result.duration_seconds, 4),
+        }
+    )
+
+
 @bp.route("/api/script_launcher/execute", methods=["POST"])
 @execution_enabled_required(response_mode="json")
 def script_launcher_execute():
@@ -1847,6 +2131,10 @@ def script_launcher_execute():
             payload,
             require_host_key_approval=require_host_key_approval,
             actor_id=actor_id,
+        )
+        concurrency_mode, max_concurrency = _resolve_requested_concurrency(
+            payload,
+            target_count=len(targets),
         )
     except ExecutionValidationError as exc:
         record_audit_event(
@@ -1896,12 +2184,29 @@ def script_launcher_execute():
             403,
         )
 
-    execution_id = new_execution_id()
+    requested_execution_id = str(payload.get("execution_id") or "").strip()
+    if (
+        requested_execution_id
+        and len(requested_execution_id) <= 64
+        and not ScriptExecution.query.filter_by(
+            execution_id=requested_execution_id
+        ).first()
+    ):
+        execution_id = requested_execution_id
+    else:
+        execution_id = new_execution_id()
     _set_script_launcher_state(
         execution_state="running",
         execution_id=execution_id,
         execution_script_name=script.name,
     )
+    for target in targets:
+        _emit_script_execution_target_status(
+            execution_id=execution_id,
+            target=target,
+            status="queued",
+            message="Queued for execution.",
+        )
     started_at = datetime.utcnow()
     sandbox_request = SandboxExecutionRequest(
         execution_id=execution_id,
@@ -1910,12 +2215,30 @@ def script_launcher_execute():
         targets=targets,
         requested_by=actor_id,
         wrapper_name=wrapper_name,
+        max_concurrency_override=max_concurrency,
     )
-    def _stream_handler(stream: str, line: str) -> None:
+    def _stream_handler(
+        stream: str,
+        line: str,
+        target: ExecutionTarget | None,
+    ) -> None:
         _emit_script_execution_output(
             execution_id=execution_id,
             stream=stream,
             line=line,
+            target=target,
+        )
+
+    def _status_handler(
+        target: ExecutionTarget,
+        status: str,
+        message: str | None,
+    ) -> None:
+        _emit_script_execution_target_status(
+            execution_id=execution_id,
+            target=target,
+            status=status,
+            message=message,
         )
 
     try:
@@ -1923,6 +2246,7 @@ def script_launcher_execute():
             sandbox_request,
             current_app.config,
             output_handler=_stream_handler,
+            status_handler=_status_handler,
         )
     except SandboxExecutionError as exc:
         completed_at = datetime.utcnow()
@@ -1931,6 +2255,13 @@ def script_launcher_execute():
             execution_id=execution_id,
             execution_script_name=script.name,
         )
+        for target in targets:
+            _emit_script_execution_target_status(
+                execution_id=execution_id,
+                target=target,
+                status="failed",
+                message=str(exc),
+            )
         _persist_script_execution(
             execution_id=execution_id,
             script=script,
@@ -1974,6 +2305,7 @@ def script_launcher_execute():
 
     completed_at = datetime.utcnow()
     status = "completed" if sandbox_result.ok else "failed"
+    output_summary = _extract_execution_output_summary(sandbox_result.stdout)
     _set_script_launcher_state(
         execution_state="completed" if sandbox_result.ok else "failed",
         execution_id=sandbox_result.execution_id,
@@ -1993,7 +2325,7 @@ def script_launcher_execute():
         duration_seconds=sandbox_result.duration_seconds,
         started_at=started_at,
         completed_at=completed_at,
-        output_summary=_extract_execution_output_summary(sandbox_result.stdout),
+        output_summary=output_summary,
     )
     record_audit_event(
         actor_id=actor_id,
@@ -2008,6 +2340,8 @@ def script_launcher_execute():
             "command_count": len(commands),
             "wrapper_name": wrapper_name,
             "updated_credentials": updated_credentials,
+            "concurrency_mode": concurrency_mode,
+            "max_concurrency": max_concurrency,
             "sandbox_runtime": sandbox_result.runtime,
             "sandbox_started": sandbox_result.started,
             "sandbox_exit_code": sandbox_result.exit_code,
@@ -2030,11 +2364,15 @@ def script_launcher_execute():
                 "execution_started": sandbox_result.started,
                 "command_count": len(commands),
                 "target_count": len(targets),
+                "targets": target_metadata,
                 "updated_credentials": updated_credentials,
+                "concurrency_mode": concurrency_mode,
+                "max_concurrency": max_concurrency,
                 "duration_seconds": round(sandbox_result.duration_seconds, 4),
                 "exit_code": sandbox_result.exit_code,
                 "stdout": sandbox_result.stdout,
                 "stderr": sandbox_result.stderr,
+                "output_summary": output_summary,
             }
         ),
         status_code,
@@ -2046,8 +2384,49 @@ def backups_and_configs():
     return render_template("backups_and_configs.html")
 
 
+def _script_execution_matches_device(run: ScriptExecution, device_id: int) -> bool:
+    if device_id <= 0:
+        return False
+    targets = run.device_targets if isinstance(run.device_targets, list) else []
+    for target in targets:
+        if not isinstance(target, dict):
+            continue
+        try:
+            target_device_id = int(target.get("device_id"))
+        except (TypeError, ValueError):
+            continue
+        if target_device_id == device_id:
+            return True
+    summary = run.output_summary if isinstance(run.output_summary, dict) else None
+    summary_targets = summary.get("targets") if isinstance(summary, dict) else None
+    if not isinstance(summary_targets, list):
+        return False
+    for target in summary_targets:
+        if not isinstance(target, dict):
+            continue
+        try:
+            target_device_id = int(target.get("device_id"))
+        except (TypeError, ValueError):
+            continue
+        if target_device_id == device_id:
+            return True
+    return False
+
+
 @bp.route("/history")
 def history():
+    raw_device_id = request.args.get("device_id")
+    filter_device_id: int | None = None
+    history_device = None
+    if raw_device_id not in (None, ""):
+        try:
+            filter_device_id = int(raw_device_id)
+        except (TypeError, ValueError):
+            return render_template("history.html", execution_runs=[], history_device=None)
+        if filter_device_id > 0:
+            history_device = Device.query.get(filter_device_id)
+        else:
+            filter_device_id = None
     runs = (
         ScriptExecution.query.order_by(ScriptExecution.created_at.desc())
         .limit(500)
@@ -2055,6 +2434,8 @@ def history():
     )
     execution_runs: list[dict[str, object]] = []
     for run in runs:
+        if filter_device_id and not _script_execution_matches_device(run, filter_device_id):
+            continue
         executor = run.requested_by.username if run.requested_by else "Unknown"
         normalized_status = str(run.status or "").strip().lower()
         is_archived = normalized_status in {"archive", "archived"}
@@ -2070,6 +2451,7 @@ def history():
                 "script_id": run.script_id,
                 "script_name": run.script_name,
                 "script_version": run.script_version,
+                "filter_device_id": filter_device_id,
                 "status": run.status,
                 "runtime": run.runtime,
                 "executor": executor,
@@ -2087,7 +2469,11 @@ def history():
                 "is_archived": is_archived,
             }
         )
-    return render_template("history.html", execution_runs=execution_runs)
+    return render_template(
+        "history.html",
+        execution_runs=execution_runs,
+        history_device=history_device,
+    )
 
 
 @bp.route("/api/history/<int:execution_row_id>/archive", methods=["POST"])
