@@ -19,8 +19,8 @@
     executionModeBadge: document.getElementById("executionModeBadge"),
     toggleModeBtn: document.getElementById("toggleModeBtn"),
     refreshRuntimeBtn: document.getElementById("refreshRuntimeBtn"),
-    dockerStatusBadge: document.getElementById("dockerStatusBadge"),
-    dockerStatusMessage: document.getElementById("dockerStatusMessage"),
+    runtimeStatusBadge: document.getElementById("runtimeStatusBadge") || document.getElementById("dockerStatusBadge"),
+    runtimeStatusMessage: document.getElementById("runtimeStatusMessage") || document.getElementById("dockerStatusMessage"),
     executionStateText: document.getElementById("executionStateText"),
     executionStateDetail: document.getElementById("executionStateDetail"),
     executionProgressBar: document.getElementById("executionProgressBar"),
@@ -189,6 +189,46 @@
     }
     return { className: "badge text-bg-secondary", label: "Idle" };
   };
+
+  // Keep legacy docker-prefixed fields working while the backend transitions to
+  // generic runtime/sandbox naming. This shim should be removed once the API is
+  // standardized everywhere.
+  const readRuntimeField = (statePayload, keys, fallback = null) => {
+    for (const key of keys) {
+      if (statePayload && Object.prototype.hasOwnProperty.call(statePayload, key) && statePayload[key] !== undefined && statePayload[key] !== null) {
+        return statePayload[key];
+      }
+    }
+    return fallback;
+  };
+
+  const getRuntimeConnectionState = (statePayload) =>
+    readRuntimeField(statePayload, [
+      "runtime_connected",
+      "sandbox_connected",
+      "execution_runtime_connected",
+      "docker_connected",
+    ]);
+
+  const getRuntimeStatusMessage = (statePayload) =>
+    String(
+      readRuntimeField(statePayload, [
+        "runtime_message",
+        "sandbox_message",
+        "execution_runtime_message",
+        "docker_message",
+      ], "Not checked."),
+    );
+
+  const getRuntimeLabel = (statePayload) =>
+    String(
+      readRuntimeField(statePayload, [
+        "runtime_name",
+        "sandbox_runtime",
+        "execution_runtime",
+        "runtime",
+      ], "sandbox"),
+    ).trim() || "sandbox";
 
   const getSelectedScript = () =>
     state.selectedScriptId !== null ? scriptMap.get(String(state.selectedScriptId)) || null : null;
@@ -824,18 +864,19 @@
   };
 
   const updateRuntimeStatusBar = (statePayload) => {
-    const connected = statePayload?.docker_connected;
+    const connected = getRuntimeConnectionState(statePayload);
+    const runtimeLabel = getRuntimeLabel(statePayload);
     if (connected === true) {
-      elements.dockerStatusBadge.className = "badge text-bg-success";
-      elements.dockerStatusBadge.textContent = "Connected";
+      elements.runtimeStatusBadge.className = "badge text-bg-success";
+      elements.runtimeStatusBadge.textContent = "Ready";
     } else if (connected === false) {
-      elements.dockerStatusBadge.className = "badge text-bg-danger";
-      elements.dockerStatusBadge.textContent = "Disconnected";
+      elements.runtimeStatusBadge.className = "badge text-bg-danger";
+      elements.runtimeStatusBadge.textContent = "Unavailable";
     } else {
-      elements.dockerStatusBadge.className = "badge text-bg-secondary";
-      elements.dockerStatusBadge.textContent = "Unknown";
+      elements.runtimeStatusBadge.className = "badge text-bg-secondary";
+      elements.runtimeStatusBadge.textContent = "Unknown";
     }
-    elements.dockerStatusMessage.textContent = String(statePayload?.docker_message || "Not checked.");
+    elements.runtimeStatusMessage.textContent = `${runtimeLabel}: ${getRuntimeStatusMessage(statePayload)}`;
 
     const executionMode = String(statePayload?.execution_mode || "dry-run").toLowerCase();
     const isDryRunMode = executionMode !== "production";
@@ -891,7 +932,7 @@
     const response = await fetch(url, { headers: { Accept: "application/json" } });
     const data = await response.json();
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || "Failed to load runtime status.");
+      throw new Error(data.error || "Failed to load sandbox status.");
     }
     Object.assign(runtimeState, data.status || {});
     updateRuntimeStatusBar(runtimeState);

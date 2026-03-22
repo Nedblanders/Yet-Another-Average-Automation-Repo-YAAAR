@@ -168,25 +168,25 @@ def apply_app_config(app, config: ConfigParser) -> None:
         config,
         "app",
         "script_sandbox_runtime",
-        "wrapper",
+        "docker",
     ).strip().lower()
     app.config["SCRIPT_SANDBOX_IMAGE"] = _get_str(
         config,
         "app",
         "script_sandbox_image",
-        "python:3.11-slim",
+        "yaar-script-sandbox:latest",
     ).strip()
     app.config["SCRIPT_SANDBOX_NETWORK_MODE"] = _get_str(
         config,
         "app",
         "script_sandbox_network_mode",
-        "none",
+        "bridge",
     ).strip().lower()
     app.config["SCRIPT_SANDBOX_TIMEOUT_SECONDS"] = _get_int(
         config,
         "app",
         "script_sandbox_timeout_seconds",
-        120,
+        300,
     )
     app.config["SCRIPT_SANDBOX_PIDS_LIMIT"] = _get_int(
         config,
@@ -401,6 +401,16 @@ def apply_app_config(app, config: ConfigParser) -> None:
         "security",
         "audit_event_archive_path",
         "instance/audit_archive",
+    )
+    backup_scope = _get_str(config, "backups", "default_scope", "preferred").strip().lower()
+    if backup_scope not in {"preferred", "all_supported"}:
+        backup_scope = "preferred"
+    app.config["CONFIG_BACKUP_DEFAULT_SCOPE"] = backup_scope
+    app.config["CONFIG_BACKUP_RECENT_LIMIT"] = _get_int(
+        config,
+        "backups",
+        "recent_limit",
+        50,
     )
 
     app.config["IPAM_SCAN_INTERVAL_SECONDS"] = _get_int(

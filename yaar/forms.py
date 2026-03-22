@@ -828,13 +828,27 @@ class DatabaseCleanupForm(FlaskForm):
     submit = SubmitField("Run cleanup")
 
 
-# 14. Service Control Form - run configured service actions
+# 14. Config Backup Run Form - trigger multivendor config collection
+class ConfigBackupRunForm(FlaskForm):
+    scope = SelectField(
+        "Collection scope",
+        choices=[
+            ("preferred", "Preferred source per vendor"),
+            ("all_supported", "All supported sources"),
+        ],
+        validators=[DataRequired()],
+        default="preferred",
+    )
+    submit = SubmitField("Run config backup")
+
+
+# 15. Service Control Form - run configured service actions
 class ServiceControlForm(FlaskForm):
     action = HiddenField(validators=[DataRequired()])
     submit = SubmitField("Run action")
 
 
-# 15. MIB Upload Form - upload custom MIB files
+# 16. MIB Upload Form - upload custom MIB files
 class MibUploadForm(FlaskForm):
     mib_file = FileField(
         "Upload MIB file",

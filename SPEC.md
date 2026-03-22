@@ -13,9 +13,9 @@ The codebase is intended to evolve into a production-capable platform, including
 multi-poller deployments and a PostgreSQL-backed control plane.
 
 This tool automates site and device management workflows, polling, and inventory updates.
-Script execution workflows are implemented with Cisco wrapper execution, dry-run validation,
-audit/history capture, and host-key controls. Network configuration backup automation is still
-in development.
+Script execution workflows are implemented with a Docker-backed Cisco sandbox worker, dry-run
+validation, audit/history capture, and host-key controls. Host-side SSH execution is not part
+of the app runtime. Network configuration backup automation is still in development.
 Eventually this tool will incorporate AI sentiment analysis for script execution for
 intent validation, as well as display automatically generated network maps.
 
@@ -73,8 +73,8 @@ intent validation, as well as display automatically generated network maps.
 - Job queue: Database-backed poll job tables for deterministic scheduling and auditability.
 - Database: SQLAlchemy ORM with SQLite for development and PostgreSQL for production.
 - MIB tooling: Optional MIB compilation and name resolution using pysmi/pysnmp. (External to the main program)
-- Automation runner: Wrapper-based sandboxed execution for scripts (Cisco SSH wrapper implemented);
-  hardened containerized runtime hardening remains planned.
+- Automation runner: Docker-backed sandboxed execution for scripts (Cisco SSH worker implemented
+  inside the container); host-side SSH execution is removed from the web app runtime.
 
 ### 3.2 Poller Architecture
 - Poller behavior, leases, node registration, and remote group selection are defined in [POLLER_SPEC.md](POLLER_SPEC.md).
@@ -195,11 +195,11 @@ Key SNMP/poller/IPAM settings (Config.ini):
 - `SNMP_DEFAULT_MODE` (default selection for onboarding, e.g., snmpv3)
 - `SCRIPT_EXECUTION_ENABLED` (feature gate)
 - `SCRIPT_SANDBOX_RUNTIME`, `SCRIPT_SANDBOX_DRY_RUN` (execution runtime and mode;
-  current implementation executes via wrapper runtime and accepts `docker` as a backward-compatible alias)
+  the launcher runs only inside the Docker-backed sandbox and no longer supports host-side SSH execution)
 - `SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL` (strict approved-key enforcement vs TOFU)
 - `SCRIPT_SANDBOX_IMAGE`, `SCRIPT_SANDBOX_NETWORK_MODE`, `SCRIPT_SANDBOX_TIMEOUT_SECONDS`,
   `SCRIPT_SANDBOX_PIDS_LIMIT`, `SCRIPT_SANDBOX_MEMORY_LIMIT_MB`, `SCRIPT_SANDBOX_CPU_LIMIT`
-  (runtime hardening profile settings; currently loaded from config and retained for hardened runtime roadmap)
+  (container hardening profile settings used by the Docker sandbox runtime)
 - `SQLALCHEMY_DATABASE_URI` (backend selector; SQLite for dev, PostgreSQL for production)
 - Settings UI requirement: all runtime-affecting SNMP/poller controls above must be editable from Settings and must enqueue a poller config reload command after save.
 
@@ -245,18 +245,19 @@ Key SNMP/poller/IPAM settings (Config.ini):
   `script_execution_enabled = true`.
 - Script selection is restricted to Cisco-destined scripts that are enabled and approved.
 - Script launcher shows command preview prior to execution.
-- Execution uses a wrapper-based sandbox abstraction with pluggable vendor wrappers.
-  - Current supported wrapper is Cisco SSH execution (Paramiko shell workflow).
-  - Hardened containerized runtime profile remains a hardening target for production mode.
+- Execution runs inside a Docker-backed sandbox container.
+  - The current sandbox worker is Cisco SSH execution running inside the container.
+  - Host-side SSH execution has been removed from the app runtime.
 - Runtime status and execution mode are shown in launcher; admin users can toggle dry-run/production mode.
 - SSH credentials can be supplied per run (shared across selected targets) and optionally
   persisted to selected devices (encrypted at rest).
-- Dry-run performs SSH auth/connect validation per endpoint and reports failures per target.
-- Execution enforces a Cisco-focused command allow/block policy (risky commands blocked).
+- Dry-run performs SSH auth/connect validation per endpoint from inside the sandbox and reports failures per target.
+- Execution currently does not enforce a Cisco-focused command allow/block policy.
+  - This policy was intentionally relaxed because the previous block list was too restrictive for meaningful automation tasks and may need revision in a future version if required.
 - Host key behavior:
   - Default: approved SSH host key required.
   - Optional: when `SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL = false`, first-connection
-    host keys are auto-learned and auto-approved (audited).
+    host keys are auto-learned and auto-approved (audited) inside the sandbox runtime.
 - Execution output is streamed to launcher clients, and final results are persisted in execution history.
 - All executions are audited (who, what, where, when, result).
 - Test-only sandbox execution paths (for example, ping/probe sandbox checks) are removed;
@@ -264,7 +265,7 @@ Key SNMP/poller/IPAM settings (Config.ini):
 - Current limitations:
   - Scheduled execution is not implemented.
   - Group/site target selection in launcher is not implemented.
-  - Only Cisco wrapper execution is supported.
+  - Only the Cisco sandbox worker is supported.
 
 ## 9) Configuration Management
 ### 9.1) Configuration Manager
@@ -387,11 +388,13 @@ Status: Complete
 ### Phase 6 - Sandboxed Automation (MVP-critical)
 Status: In progress
 Code review evidence for incomplete state:
-- Wrapper-based execution sandbox orchestrator exists (`yaar/execution_sandbox.py`) and
-  `/api/script_launcher/execute` runs Cisco wrapper execution + dry-run credential validation.
+- Docker-backed execution sandbox orchestrator exists (`yaar/execution_sandbox.py`) and
+  `/api/script_launcher/execute` runs Cisco sandbox worker execution + dry-run credential validation.
 - Launcher/runtime integration is implemented: runtime health/mode APIs, WebSocket status/output streaming,
   and command preview in the UI.
-- Cisco-only targeting checks, encrypted SSH credential persistence, and command allow-list enforcement are implemented.
+- Cisco-only targeting checks, encrypted SSH credential persistence, and host-key controls are implemented.
+- Command-policy enforcement is present but intentionally relaxed because the previous allow/block set was too restrictive
+  for meaningful automation tasks.
 - Host-key controls are implemented with config-driven behavior:
   default strict approved-key enforcement, plus optional TOFU auto-learn/auto-approve mode.
 - Execution history is implemented with per-device output rendering and archive workflow.
@@ -416,8 +419,8 @@ Status: Complete
 - IPv6 is not supported in current IPAM scope (IPv4 only).
 
 ### 14.1 Phase 6 TODOs
-- TODO-P6-001: Add hardened containerized execution runtime profile for wrapper execution.
-- TODO-P6-002: Expand vendor command allow-lists + policy enforcement coverage.
+- TODO-P6-001: Add hardened Docker sandbox runtime profile for the Cisco execution worker.
+- TODO-P6-002: Reintroduce a less restrictive vendor command policy if required.
 - TODO-P6-003: Add execution approval workflow.
 - TODO-P6-004: Add persisted execution-output redaction and retention policy hardening.
 - TODO-P6-005: Define and enforce criteria before enabling execution in production.

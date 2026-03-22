@@ -33,6 +33,7 @@ from yaar.ipam_service import release_device_ip, sync_device_ip_assignment
 from yaar.models import (
     Device,
     DeviceChange,
+    DeviceConfigBackup,
     DeviceInterface,
     DeviceInterfaceAddress,
     DeviceInterfaceNeighbor,
@@ -2749,6 +2750,15 @@ def snmp_data(device_id: int):
 @bp.route("/device/<int:device_id>", methods=["GET"])
 def device_detail(device_id: int):
     device = Device.query.get_or_404(device_id)
+    latest_running_config_backup = (
+        DeviceConfigBackup.query.filter_by(
+            device_id=device.id,
+            source_name="running",
+            status="completed",
+        )
+        .order_by(DeviceConfigBackup.collected_at.desc(), DeviceConfigBackup.id.desc())
+        .first()
+    )
 
     latency_context = _build_latency_context(device, request.args)
     samples = latency_context["samples"]
@@ -3283,6 +3293,7 @@ def device_detail(device_id: int):
         site_placement=site_placement,
         interfaces_stale=any_interface_stale,
         recent_script_executions=recent_script_executions,
+        latest_running_config_backup=latest_running_config_backup,
     )
 
 

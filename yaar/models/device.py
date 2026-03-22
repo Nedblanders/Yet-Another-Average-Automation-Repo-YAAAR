@@ -149,6 +149,12 @@ class Device(db.Model):
         back_populates="device",
         cascade="all, delete-orphan",
     )
+    config_backups = db.relationship(
+        "DeviceConfigBackup",
+        back_populates="device",
+        cascade="all, delete-orphan",
+        order_by="desc(DeviceConfigBackup.collected_at)",
+    )
 
     @property
     def snmp_community(self) -> str | None:

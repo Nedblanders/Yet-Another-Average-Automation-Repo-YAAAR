@@ -105,6 +105,14 @@
         </div>
       </div>
       <div class="d-flex flex-wrap gap-2">
+        {% if latest_running_config_backup %}
+          <a
+            class="btn btn-outline-primary"
+            href="{{ url_for('main.backup_and_config_detail', backup_id=latest_running_config_backup.id) }}"
+          >
+            Latest running config
+          </a>
+        {% endif %}
         <a class="btn btn-outline-secondary" href="{{ url_for('main.device_manager') }}">
           Back to device manager
         </a>

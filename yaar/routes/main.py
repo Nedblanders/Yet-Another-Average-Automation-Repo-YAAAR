@@ -1,32 +1,48 @@
+from collections import defaultdict
 from datetime import datetime, timedelta
+import difflib
 import ipaddress
 import json
 import math
 import os
 import platform
 import socket
-import subprocess
 import sys
 import threading
 import time
 from typing import Any
 
-from flask import current_app, jsonify, render_template, request, url_for
+from flask import Response, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from sqlalchemy import and_, case, func, or_
 
-from yaar.access_control import execution_enabled_required, get_client_ip, require_admin
+from yaar.access_control import execution_enabled_required, get_client_ip, require_admin, require_execution_enabled
 from yaar.audit import record_audit_event
+from yaar.config_backups import (
+    ConfigBackupProfile,
+    ConfigBackupSource,
+    build_group_key,
+    config_text_sha256,
+    normalize_captured_config,
+    render_backup_filename,
+    resolve_config_backup_profile,
+    selected_sources_for_scope,
+    source_labels,
+)
 from yaar.execution_sandbox import (
     ExecutionValidationError,
     ExecutionTarget,
     SandboxExecutionRequest,
     SandboxExecutionError,
+    configured_sandbox_runtime,
+    describe_sandbox_runtime,
+    effective_sandbox_runtime,
     launch_sandbox_execution,
     new_execution_id,
     normalize_commands,
 )
 from yaar.extensions import db, socketio
+from yaar.forms import ConfigBackupRunForm
 from yaar.health_checks import (
     build_device_ping_snapshot,
     get_ping_status_max_age_seconds,
@@ -36,9 +52,9 @@ from yaar.models import (
     Device,
     DevicePingSample,
     DeviceInterface,
+    DeviceConfigBackup,
     Script,
     ScriptExecution,
-    SshHostKey,
     DeviceSnmpSample,
     DeviceSnmpWalk,
     IpamAddress,
@@ -111,12 +127,28 @@ _CISCO_ALLOWED_COMMAND_PREFIXES: tuple[str, ...] = (
 )
 _SCRIPT_LAUNCHER_STATE_LOCK = threading.Lock()
 _SCRIPT_LAUNCHER_STATE: dict[str, object] = {
+    "runtime_connected": None,
+    "runtime_message": "Not checked.",
+    "runtime_name": effective_sandbox_runtime(),
+    "configured_runtime": "docker",
     "docker_connected": None,
     "docker_message": "Not checked.",
     "execution_mode": "dry-run",
     "execution_state": "idle",
     "execution_id": None,
     "execution_script_name": None,
+    "updated_at": datetime.utcnow().isoformat() + "Z",
+}
+_CONFIG_BACKUP_STATE_LOCK = threading.Lock()
+_CONFIG_BACKUP_STATE: dict[str, object] = {
+    "runtime_connected": None,
+    "runtime_message": "Not checked.",
+    "runtime_name": effective_sandbox_runtime(),
+    "configured_runtime": "docker",
+    "execution_state": "idle",
+    "execution_id": None,
+    "execution_scope": None,
+    "target_count": 0,
     "updated_at": datetime.utcnow().isoformat() + "Z",
 }
 
@@ -126,6 +158,89 @@ def _normalize_status(status: str | None) -> str:
     if normalized not in STATUS_ORDER:
         return "Unknown"
     return normalized
+
+
+def _set_config_backup_state(
+    *,
+    runtime_connected: bool | None = None,
+    runtime_message: str | None = None,
+    runtime_name: str | None = None,
+    configured_runtime: str | None = None,
+    execution_state: str | None = None,
+    execution_id: str | None = None,
+    execution_scope: str | None = None,
+    target_count: int | None = None,
+) -> dict[str, object]:
+    with _CONFIG_BACKUP_STATE_LOCK:
+        if runtime_connected is not None:
+            _CONFIG_BACKUP_STATE["runtime_connected"] = runtime_connected
+        if runtime_message is not None:
+            _CONFIG_BACKUP_STATE["runtime_message"] = runtime_message
+        if runtime_name is not None:
+            _CONFIG_BACKUP_STATE["runtime_name"] = runtime_name
+        if configured_runtime is not None:
+            _CONFIG_BACKUP_STATE["configured_runtime"] = configured_runtime
+        if execution_state is not None:
+            _CONFIG_BACKUP_STATE["execution_state"] = execution_state
+        if execution_id is not None:
+            _CONFIG_BACKUP_STATE["execution_id"] = execution_id
+        if execution_scope is not None:
+            _CONFIG_BACKUP_STATE["execution_scope"] = execution_scope
+        if target_count is not None:
+            _CONFIG_BACKUP_STATE["target_count"] = max(int(target_count), 0)
+        _CONFIG_BACKUP_STATE["updated_at"] = datetime.utcnow().isoformat() + "Z"
+        payload = dict(_CONFIG_BACKUP_STATE)
+    socketio.emit("config_backup_status", payload)
+    return payload
+
+
+def _current_config_backup_state() -> dict[str, object]:
+    with _CONFIG_BACKUP_STATE_LOCK:
+        return dict(_CONFIG_BACKUP_STATE)
+
+
+def _emit_config_backup_output(
+    *,
+    execution_id: str,
+    stream: str,
+    line: str,
+    target: ExecutionTarget | None = None,
+) -> None:
+    socketio.emit(
+        "config_backup_output",
+        {
+            "execution_id": execution_id,
+            "stream": stream,
+            "line": line,
+            "device_id": target.device_id if target else None,
+            "hostname": target.hostname if target else None,
+            "host": target.host if target else None,
+            "port": target.port if target else None,
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+        },
+    )
+
+
+def _emit_config_backup_target_status(
+    *,
+    execution_id: str,
+    target: ExecutionTarget,
+    status: str,
+    message: str | None = None,
+) -> None:
+    socketio.emit(
+        "config_backup_target_status",
+        {
+            "execution_id": execution_id,
+            "device_id": target.device_id,
+            "hostname": target.hostname,
+            "host": target.host,
+            "port": target.port,
+            "status": status,
+            "message": message or "",
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+        },
+    )
 
 
 def _count_snmp_samples() -> int:
@@ -1097,7 +1212,11 @@ def index():
 
 @bp.route("/site_overview")
 def site_overview():
-    return render_template("site_overview.html", **_build_dashboard_data())
+    return render_template(
+        "site_overview.html",
+        **_build_dashboard_data(),
+        **_build_site_backup_overview_context(),
+    )
 
 
 @bp.route("/api/dashboard")
@@ -1250,10 +1369,14 @@ def script_launcher():
     execution_enabled = bool(
         current_app.config.get("SCRIPT_EXECUTION_ENABLED", False)
     )
-    docker_ok, docker_message = _check_docker_runtime()
+    runtime_ok, runtime_message, runtime_name, configured_runtime = (
+        _check_execution_runtime()
+    )
     runtime_state = _set_script_launcher_state(
-        docker_connected=docker_ok,
-        docker_message=docker_message,
+        runtime_connected=runtime_ok,
+        runtime_message=runtime_message,
+        runtime_name=runtime_name,
+        configured_runtime=configured_runtime,
         execution_mode=_current_sandbox_mode(),
     )
     all_scripts = Script.query.order_by(Script.updated_at.desc(), Script.name.asc()).all()
@@ -1352,8 +1475,9 @@ def _resolve_execution_commands(
     commands = normalize_commands(script.commands or "")
     if not commands:
         raise ExecutionValidationError("Selected script has no executable commands.")
-    # Cisco command allow/block validation is temporarily disabled.
-    # Keep command normalization and authorization checks in place.
+    # The earlier Cisco allow/block policy proved too restrictive for meaningful
+    # automation tasks, so enforcement remains disabled for now. Revisit this in
+    # a future version if a less disruptive policy is required.
     wrapper_name = _script_wrapper_name(script)
     if wrapper_name != "cisco":
         raise ExecutionValidationError(
@@ -1427,6 +1551,7 @@ def _resolve_execution_targets(
     allow_persist: bool = True,
 ) -> tuple[list[ExecutionTarget], list[dict[str, object]], int]:
     """Resolve execution targets from either explicit targets or device_ids."""
+    del actor_id
     device_ids = _to_int_list(payload.get("device_ids"))
     if not device_ids:
         raise ExecutionValidationError("Select at least one device to execute against.")
@@ -1501,12 +1626,6 @@ def _resolve_execution_targets(
             continue
 
         approved_key = find_approved_host_key(host, target_port)
-        if not approved_key and not require_host_key_approval:
-            approved_key = _auto_learn_approved_host_key(
-                host=host,
-                port=target_port,
-                actor_id=actor_id,
-            )
         resolved.append(
             ExecutionTarget(
                 host=host,
@@ -1632,89 +1751,76 @@ def _find_unapproved_targets(
     return missing
 
 
-def _fetch_remote_host_key(host: str, port: int, timeout_seconds: int = 8) -> tuple[str, str]:
-    """Return remote SSH host key as (key_type, base64_key_data)."""
-    try:
-        import paramiko  # type: ignore
-    except Exception as exc:  # pragma: no cover - optional dependency guard
-        raise RuntimeError(f"Paramiko is unavailable: {exc}") from exc
-
-    sock = None
-    transport = None
-    try:
-        sock = socket.create_connection((host, int(port)), timeout=max(timeout_seconds, 1))
-        transport = paramiko.Transport(sock)
-        transport.start_client(timeout=max(timeout_seconds, 1))
-        remote_key = transport.get_remote_server_key()
-        if not remote_key:
-            raise RuntimeError("Remote server did not present an SSH host key.")
-        key_type = str(remote_key.get_name() or "").strip()
-        key_data = str(remote_key.get_base64() or "").strip()
-        if not key_type or not key_data:
-            raise RuntimeError("Remote server key was empty.")
-        return key_type, key_data
-    except Exception as exc:
-        raise RuntimeError(f"Unable to fetch SSH host key: {exc}") from exc
-    finally:
-        if transport is not None:
-            try:
-                transport.close()
-            except Exception:
-                pass
-        if sock is not None:
-            try:
-                sock.close()
-            except Exception:
-                pass
-
-
-def _auto_learn_approved_host_key(
+def _persist_container_learned_host_keys(
+    summary_targets: list[dict[str, object]],
     *,
-    host: str,
-    port: int,
     actor_id: int | None,
-) -> SshHostKey | None:
-    """Best-effort TOFU host-key learning when approval enforcement is disabled."""
-    try:
-        key_type, key_data = _fetch_remote_host_key(host, port)
-        host_key, created = enroll_host_key(
-            hostname=host,
-            port=port,
-            key_type=key_type,
-            key_data=key_data,
-            source="auto-tofu",
-            comment="Auto-learned by script launcher (host key approval disabled).",
-        )
-        if created:
-            db.session.add(host_key)
-        set_host_key_status(
-            host_key=host_key,
-            status="approved",
-            actor_id=actor_id,
-            comment="Auto-approved by script launcher (host key approval disabled).",
-        )
-        db.session.commit()
-        record_audit_event(
-            actor_id=actor_id,
-            event_type="ssh_host_key_auto_approved",
-            entity_type="ssh_host_key",
-            entity_id=host_key.id,
-            details={
-                "hostname": host_key.hostname,
-                "port": host_key.port,
-                "fingerprint_sha256": host_key.fingerprint_sha256,
-                "source": "script_launcher",
-            },
-            ip_address=get_client_ip(),
-        )
-        return host_key
-    except Exception:
-        db.session.rollback()
-        return None
+) -> int:
+    """Persist TOFU-approved host keys learned inside the Docker sandbox."""
+    persisted = 0
+    for item in summary_targets:
+        if not isinstance(item, dict):
+            continue
+        learned = item.get("learned_host_key")
+        if not isinstance(learned, dict):
+            continue
+        host = str(item.get("host") or "").strip()
+        if not host:
+            continue
+        try:
+            port = int(item.get("port") or 22)
+        except (TypeError, ValueError):
+            port = 22
+        key_type = str(learned.get("key_type") or "").strip()
+        key_data = str(learned.get("key_data") or "").strip()
+        if not key_type or not key_data:
+            continue
+        try:
+            host_key, created = enroll_host_key(
+                hostname=host,
+                port=port,
+                key_type=key_type,
+                key_data=key_data,
+                source="auto-tofu",
+                comment="Auto-learned by script launcher container (host key approval disabled).",
+            )
+            was_approved = bool(host_key.status == "approved")
+            if created:
+                db.session.add(host_key)
+            set_host_key_status(
+                host_key=host_key,
+                status="approved",
+                actor_id=actor_id,
+                comment="Auto-approved from script launcher container (host key approval disabled).",
+            )
+            db.session.commit()
+            if created or not was_approved:
+                record_audit_event(
+                    actor_id=actor_id,
+                    event_type="ssh_host_key_auto_approved",
+                    entity_type="ssh_host_key",
+                    entity_id=host_key.id,
+                    details={
+                        "hostname": host_key.hostname,
+                        "port": host_key.port,
+                        "fingerprint_sha256": host_key.fingerprint_sha256,
+                        "source": "script_launcher_container",
+                    },
+                    ip_address=get_client_ip(),
+                )
+                persisted += 1
+        except Exception:
+            db.session.rollback()
+            continue
+    return persisted
 
 
 def _set_script_launcher_state(
     *,
+    runtime_connected: bool | None = None,
+    runtime_message: str | None = None,
+    runtime_name: str | None = None,
+    configured_runtime: str | None = None,
     docker_connected: bool | None = None,
     docker_message: str | None = None,
     execution_mode: str | None = None,
@@ -1723,7 +1829,21 @@ def _set_script_launcher_state(
     execution_script_name: str | None = None,
 ) -> dict[str, object]:
     """Update launcher runtime state and emit websocket update."""
+    if runtime_connected is None and docker_connected is not None:
+        runtime_connected = docker_connected
+    if runtime_message is None and docker_message is not None:
+        runtime_message = docker_message
     with _SCRIPT_LAUNCHER_STATE_LOCK:
+        if runtime_connected is not None:
+            _SCRIPT_LAUNCHER_STATE["runtime_connected"] = runtime_connected
+            _SCRIPT_LAUNCHER_STATE["docker_connected"] = runtime_connected
+        if runtime_message is not None:
+            _SCRIPT_LAUNCHER_STATE["runtime_message"] = runtime_message
+            _SCRIPT_LAUNCHER_STATE["docker_message"] = runtime_message
+        if runtime_name is not None:
+            _SCRIPT_LAUNCHER_STATE["runtime_name"] = runtime_name
+        if configured_runtime is not None:
+            _SCRIPT_LAUNCHER_STATE["configured_runtime"] = configured_runtime
         if docker_connected is not None:
             _SCRIPT_LAUNCHER_STATE["docker_connected"] = docker_connected
         if docker_message is not None:
@@ -1794,36 +1914,9 @@ def _current_script_launcher_state() -> dict[str, object]:
         return dict(_SCRIPT_LAUNCHER_STATE)
 
 
-def _check_docker_runtime(timeout_seconds: int = 2) -> tuple[bool, str]:
-    """Check launcher runtime readiness for wrapper-based execution."""
-    runtime = str(current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "wrapper")).strip().lower()
-    if runtime in {"wrapper", "docker"}:
-        try:
-            import paramiko  # noqa: F401
-        except Exception as exc:
-            return False, f"SSH wrapper unavailable: {exc}"
-        return True, "Cisco SSH wrapper runtime ready."
-
-    try:
-        result = subprocess.run(
-            ["docker", "version", "--format", "{{.Server.Version}}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=max(timeout_seconds, 1),
-        )
-    except FileNotFoundError:
-        return False, "Docker CLI is not available."
-    except subprocess.TimeoutExpired:
-        return False, "Docker check timed out."
-
-    if result.returncode != 0:
-        stderr = (result.stderr or "").strip()
-        if not stderr:
-            stderr = "Docker daemon not reachable."
-        return False, stderr
-    version = (result.stdout or "").strip() or "unknown"
-    return True, f"Docker server version {version}."
+def _check_execution_runtime(timeout_seconds: int = 2) -> tuple[bool, str, str, str]:
+    """Check launcher runtime readiness for the current execution model."""
+    return describe_sandbox_runtime(current_app.config, timeout_seconds=timeout_seconds)
 
 
 def _persist_script_execution(
@@ -1891,10 +1984,14 @@ def _extract_execution_output_summary(stdout: str) -> dict[str, object] | None:
 def script_launcher_status():
     refresh = (request.args.get("refresh") or "").strip().lower() in {"1", "true", "yes"}
     if refresh:
-        docker_ok, docker_message = _check_docker_runtime()
+        runtime_ok, runtime_message, runtime_name, configured_runtime = (
+            _check_execution_runtime()
+        )
         payload = _set_script_launcher_state(
-            docker_connected=docker_ok,
-            docker_message=docker_message,
+            runtime_connected=runtime_ok,
+            runtime_message=runtime_message,
+            runtime_name=runtime_name,
+            configured_runtime=configured_runtime,
             execution_mode=_current_sandbox_mode(),
         )
     else:
@@ -1934,10 +2031,14 @@ def script_launcher_mode():
 
     current_app.config["SCRIPT_SANDBOX_DRY_RUN"] = dry_run
     mode = _current_sandbox_mode()
-    docker_ok, docker_message = _check_docker_runtime()
+    runtime_ok, runtime_message, runtime_name, configured_runtime = (
+        _check_execution_runtime()
+    )
     payload_out = _set_script_launcher_state(
-        docker_connected=docker_ok,
-        docker_message=docker_message,
+        runtime_connected=runtime_ok,
+        runtime_message=runtime_message,
+        runtime_name=runtime_name,
+        configured_runtime=configured_runtime,
         execution_mode=mode,
     )
     record_audit_event(
@@ -2081,6 +2182,10 @@ def script_launcher_test_credentials():
         if isinstance(output_summary.get("targets"), list)
         else []
     )
+    auto_approved_host_keys = _persist_container_learned_host_keys(
+        summary_targets,
+        actor_id=actor_id,
+    )
     record_audit_event(
         actor_id=actor_id,
         event_type="execution_credentials_tested",
@@ -2094,6 +2199,7 @@ def script_launcher_test_credentials():
             "failed_targets": sum(
                 1 for item in summary_targets if isinstance(item, dict) and not item.get("ok")
             ),
+            "auto_approved_host_keys": auto_approved_host_keys,
             "endpoint": request.endpoint,
             "method": request.method,
             "path": request.path,
@@ -2109,6 +2215,7 @@ def script_launcher_test_credentials():
             "stdout": sandbox_result.stdout,
             "stderr": sandbox_result.stderr,
             "output_summary": output_summary,
+            "auto_approved_host_keys": auto_approved_host_keys,
             "duration_seconds": round(sandbox_result.duration_seconds, 4),
         }
     )
@@ -2249,6 +2356,18 @@ def script_launcher_execute():
             status_handler=_status_handler,
         )
     except SandboxExecutionError as exc:
+        try:
+            configured_sandbox_runtime(
+                current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "docker")
+            )
+            persisted_runtime = effective_sandbox_runtime(wrapper_name=wrapper_name)
+        except SandboxExecutionError:
+            persisted_runtime = (
+                str(current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "docker") or "")
+                .strip()
+                .lower()
+                or "docker"
+            )
         completed_at = datetime.utcnow()
         _set_script_launcher_state(
             execution_state="failed",
@@ -2269,7 +2388,7 @@ def script_launcher_execute():
             status="failed",
             targets=target_metadata,
             command_count=len(commands),
-            runtime=str(current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "wrapper")),
+            runtime=persisted_runtime,
             stdout="",
             stderr=str(exc),
             exit_code=None,
@@ -2306,6 +2425,16 @@ def script_launcher_execute():
     completed_at = datetime.utcnow()
     status = "completed" if sandbox_result.ok else "failed"
     output_summary = _extract_execution_output_summary(sandbox_result.stdout)
+    summary_targets = (
+        output_summary.get("targets")
+        if isinstance(output_summary, dict)
+        and isinstance(output_summary.get("targets"), list)
+        else []
+    )
+    auto_approved_host_keys = _persist_container_learned_host_keys(
+        summary_targets,
+        actor_id=actor_id,
+    )
     _set_script_launcher_state(
         execution_state="completed" if sandbox_result.ok else "failed",
         execution_id=sandbox_result.execution_id,
@@ -2340,6 +2469,7 @@ def script_launcher_execute():
             "command_count": len(commands),
             "wrapper_name": wrapper_name,
             "updated_credentials": updated_credentials,
+            "auto_approved_host_keys": auto_approved_host_keys,
             "concurrency_mode": concurrency_mode,
             "max_concurrency": max_concurrency,
             "sandbox_runtime": sandbox_result.runtime,
@@ -2366,6 +2496,7 @@ def script_launcher_execute():
                 "target_count": len(targets),
                 "targets": target_metadata,
                 "updated_credentials": updated_credentials,
+                "auto_approved_host_keys": auto_approved_host_keys,
                 "concurrency_mode": concurrency_mode,
                 "max_concurrency": max_concurrency,
                 "duration_seconds": round(sandbox_result.duration_seconds, 4),
@@ -2379,9 +2510,1200 @@ def script_launcher_execute():
     )
 
 
+def _normalize_config_backup_scope(raw_scope: object) -> str:
+    scope = str(raw_scope or "").strip().lower() or str(
+        current_app.config.get("CONFIG_BACKUP_DEFAULT_SCOPE", "preferred")
+    ).strip().lower() or "preferred"
+    if scope not in {"preferred", "all_supported"}:
+        return "preferred"
+    return scope
+
+
+def _resolve_config_backup_targets(
+    device_ids: list[int],
+    *,
+    require_host_key_approval: bool,
+) -> list[dict[str, object]]:
+    if not device_ids:
+        raise ExecutionValidationError("Select at least one device to back up.")
+
+    devices = Device.query.filter(Device.id.in_(device_ids)).all()
+    devices_by_id = {int(device.id): device for device in devices}
+    missing_ids = sorted(device_id for device_id in device_ids if device_id not in devices_by_id)
+    if missing_ids:
+        rendered = ", ".join(str(item) for item in missing_ids)
+        raise ExecutionValidationError(f"One or more device_ids were not found: {rendered}.")
+
+    plan_items: list[dict[str, object]] = []
+    unsupported: list[str] = []
+    missing_credentials: list[str] = []
+    missing_addresses: list[str] = []
+    offline_devices: list[str] = []
+    summary_now = datetime.utcnow()
+    for device_id in device_ids:
+        device = devices_by_id[device_id]
+        host = str(device.ip_address or "").strip()
+        if not host:
+            missing_addresses.append(device.hostname or str(device.id))
+            continue
+        status_label = _normalize_status(device.status)
+        ping_online = _config_backup_ping_online_state(device, now=summary_now)
+        if _config_backup_is_offline(status_label=status_label, ping_online=ping_online):
+            offline_devices.append(device.hostname or host)
+            continue
+        profile = resolve_config_backup_profile(device)
+        if profile is None:
+            unsupported.append(device.hostname or host)
+            continue
+        ssh_username = str(device.ssh_username or "").strip()
+        ssh_password = device.ssh_password or ""
+        if not ssh_username or not ssh_password:
+            missing_credentials.append(device.hostname or host)
+            continue
+        approved_key = find_approved_host_key(host, 22)
+        plan_items.append(
+            {
+                "device": device,
+                "profile": profile,
+                "target": ExecutionTarget(
+                    host=host,
+                    port=22,
+                    device_id=device.id,
+                    hostname=device.hostname,
+                    username=ssh_username,
+                    password=ssh_password,
+                    host_key_type=approved_key.key_type if approved_key else None,
+                    host_key_data=approved_key.key_data if approved_key else None,
+                ),
+                "has_approved_host_key": bool(approved_key),
+                "require_host_key_approval": bool(require_host_key_approval),
+            }
+        )
+
+    errors: list[str] = []
+    if unsupported:
+        errors.append(
+            "No supported multivendor backup profile was found for: "
+            + ", ".join(sorted(unsupported))
+            + "."
+        )
+    if missing_credentials:
+        errors.append(
+            "Missing stored SSH credentials for: " + ", ".join(sorted(missing_credentials)) + "."
+        )
+    if missing_addresses:
+        errors.append(
+            "Missing management IP address for: " + ", ".join(sorted(missing_addresses)) + "."
+        )
+    if offline_devices:
+        errors.append(
+            "Devices are currently offline and cannot be backed up: "
+            + ", ".join(sorted(offline_devices))
+            + "."
+        )
+    if errors:
+        raise ExecutionValidationError(" ".join(errors))
+    return plan_items
+
+
+def _group_config_backup_plan(
+    plan_items: list[dict[str, object]],
+    *,
+    scope: str,
+) -> list[dict[str, object]]:
+    grouped: dict[tuple[str, tuple[str, ...]], dict[str, object]] = {}
+    for item in plan_items:
+        profile = item.get("profile")
+        if not isinstance(profile, ConfigBackupProfile):
+            continue
+        sources = selected_sources_for_scope(profile, scope)
+        commands = [source.command for source in sources]
+        key = build_group_key(wrapper_name=profile.wrapper_name, commands=commands)
+        group = grouped.get(key)
+        if group is None:
+            group = {
+                "profile": profile,
+                "wrapper_name": profile.wrapper_name,
+                "sources": sources,
+                "commands": commands,
+                "items": [],
+                "targets": [],
+            }
+            grouped[key] = group
+        group["items"].append({**item, "sources": sources})
+        group["targets"].append(item.get("target"))
+    return list(grouped.values())
+
+
+def _latest_completed_config_backup(
+    *,
+    device_id: int,
+    vendor_profile: str,
+    source_name: str,
+) -> DeviceConfigBackup | None:
+    return (
+        DeviceConfigBackup.query.filter_by(
+            device_id=device_id,
+            vendor_profile=vendor_profile,
+            source_name=source_name,
+            status="completed",
+        )
+        .order_by(DeviceConfigBackup.collected_at.desc(), DeviceConfigBackup.id.desc())
+        .first()
+    )
+
+
+def _persist_config_backup_group_results(
+    *,
+    batch_id: str,
+    execution_id: str,
+    group: dict[str, object],
+    summary_targets: list[dict[str, object]],
+    runtime: str,
+    collected_at: datetime,
+    actor_id: int | None,
+    default_error: str | None = None,
+) -> tuple[int, int]:
+    profile = group.get("profile")
+    if not isinstance(profile, ConfigBackupProfile):
+        return 0, 0
+    sources = group.get("sources")
+    if not isinstance(sources, tuple):
+        return 0, 0
+
+    results_by_device: dict[int, dict[str, object]] = {}
+    for item in summary_targets:
+        if not isinstance(item, dict):
+            continue
+        try:
+            device_id = int(item.get("device_id"))
+        except (TypeError, ValueError):
+            continue
+        results_by_device[device_id] = item
+
+    completed = 0
+    failed = 0
+    for item in group.get("items", []):
+        if not isinstance(item, dict):
+            continue
+        device = item.get("device")
+        target = item.get("target")
+        if not isinstance(device, Device) or not isinstance(target, ExecutionTarget):
+            continue
+        result = results_by_device.get(int(device.id), {})
+        command_results = result.get("commands") if isinstance(result.get("commands"), list) else []
+        target_ok = bool(result.get("ok"))
+        target_error = str(result.get("error") or "").strip()
+        target_message = str(result.get("message") or "").strip()
+
+        for index, source in enumerate(sources):
+            raw_output = ""
+            if index < len(command_results):
+                entry = command_results[index]
+                if isinstance(entry, dict):
+                    raw_output = str(entry.get("output") or "")
+            normalized_text = (
+                normalize_captured_config(raw_output, command=source.command) if raw_output else ""
+            )
+            previous = _latest_completed_config_backup(
+                device_id=int(device.id),
+                vendor_profile=profile.slug,
+                source_name=source.name,
+            )
+            sha256 = config_text_sha256(normalized_text) if normalized_text else None
+            row = DeviceConfigBackup(
+                batch_id=batch_id,
+                execution_id=execution_id,
+                device_id=device.id,
+                requested_by_id=actor_id,
+                status="completed" if normalized_text else "failed",
+                vendor_profile=profile.slug,
+                wrapper_name=profile.wrapper_name,
+                strategy="ssh_cli_pull",
+                source_name=source.name,
+                source_label=source.label,
+                command=source.command,
+                runtime=runtime,
+                host=target.host,
+                port=target.port,
+                error=(
+                    None
+                    if normalized_text
+                    else target_error
+                    or default_error
+                    or f"No output captured for {source.label.lower()}."
+                ),
+                config_text=normalized_text or None,
+                config_sha256=sha256,
+                changed_since_last=(
+                    None
+                    if not normalized_text or previous is None or not previous.config_sha256
+                    else previous.config_sha256 != sha256
+                ),
+                line_count=len(normalized_text.splitlines()) if normalized_text else 0,
+                byte_count=len(normalized_text.encode("utf-8")) if normalized_text else 0,
+                details={
+                    "target_ok": target_ok,
+                    "target_message": target_message or None,
+                    "stdout": raw_output or None,
+                    "stderr": target_error or default_error or None,
+                },
+                collected_at=collected_at,
+            )
+            db.session.add(row)
+            if normalized_text:
+                completed += 1
+            else:
+                failed += 1
+
+    db.session.commit()
+    return completed, failed
+
+
+def _latest_config_backups_by_device() -> dict[int, DeviceConfigBackup]:
+    latest_ids = (
+        db.session.query(func.max(DeviceConfigBackup.id).label("backup_id"))
+        .group_by(DeviceConfigBackup.device_id)
+        .subquery()
+    )
+    rows = DeviceConfigBackup.query.filter(
+        DeviceConfigBackup.id.in_(db.session.query(latest_ids.c.backup_id))
+    ).all()
+    return {int(row.device_id): row for row in rows}
+
+
+def _latest_completed_config_backups_by_device() -> dict[int, DeviceConfigBackup]:
+    latest_ids = (
+        db.session.query(func.max(DeviceConfigBackup.id).label("backup_id"))
+        .filter(DeviceConfigBackup.status == "completed")
+        .group_by(DeviceConfigBackup.device_id)
+        .subquery()
+    )
+    rows = DeviceConfigBackup.query.filter(
+        DeviceConfigBackup.id.in_(db.session.query(latest_ids.c.backup_id))
+    ).all()
+    return {int(row.device_id): row for row in rows}
+
+
+def _build_site_backup_snapshot_rings(backup_percentage: float) -> list[dict[str, object]]:
+    clamped_percentage = min(max(float(backup_percentage or 0.0), 0.0), 1.0)
+    visible_ratio = 0.78
+    rings: list[dict[str, object]] = []
+    for radius, stroke_width, stroke, opacity in (
+        (34.0, 7.5, "#ff4d45", 1.0),
+        (25.5, 6.0, "#ff6957", 0.82),
+        (17.0, 4.5, "#b51e2c", 0.66),
+    ):
+        circumference = 2 * math.pi * radius
+        visible_length = circumference * visible_ratio
+        rings.append(
+            {
+                "radius": f"{radius:.3f}",
+                "stroke_width": f"{stroke_width:.3f}",
+                "stroke": stroke,
+                "opacity": f"{opacity:.2f}",
+                "track_dasharray": f"{visible_length:.3f} {circumference:.3f}",
+                "progress_dasharray": f"{visible_length * clamped_percentage:.3f} {circumference:.3f}",
+            }
+        )
+    return rings
+
+
+def _build_site_backup_snapshot(name: str, rows: list[dict[str, object]]) -> dict[str, object]:
+    latest_backups = [
+        backup
+        for backup in (row.get("last_backup") for row in rows)
+        if isinstance(backup, DeviceConfigBackup)
+    ]
+    device_count = len(rows)
+    backed_up_device_count = sum(1 for backup in latest_backups if backup.status == "completed")
+    backup_percentage = (
+        backed_up_device_count / device_count
+        if device_count > 0
+        else 0.0
+    )
+    last_backup_at = max(
+        (backup.collected_at for backup in latest_backups if backup.collected_at is not None),
+        default=None,
+    )
+    return {
+        "name": str(name or "Unallocated").strip() or "Unallocated",
+        "device_count": device_count,
+        "backed_up_device_count": backed_up_device_count,
+        "backup_percentage": backup_percentage,
+        "backup_percentage_label": f"{round(backup_percentage * 100)}%",
+        "last_backup_at": last_backup_at,
+        "center_label": f"{backed_up_device_count}/{device_count}" if device_count else "0",
+        "center_caption": "backed" if device_count else "idle",
+        "rings": _build_site_backup_snapshot_rings(backup_percentage),
+    }
+
+
+def _build_site_backup_snapshots(
+    *,
+    sites: list[Site],
+    device_rows: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    grouped_rows: dict[int, list[dict[str, object]]] = {}
+    ordered_sites: list[tuple[int, str]] = []
+    for site in sites:
+        try:
+            site_id = int(getattr(site, "id"))
+        except (TypeError, ValueError):
+            continue
+        site_name = str(getattr(site, "name", "") or "").strip() or f"Site {site_id}"
+        grouped_rows[site_id] = []
+        ordered_sites.append((site_id, site_name))
+
+    unallocated_rows: list[dict[str, object]] = []
+    for row in device_rows:
+        device = row.get("device")
+        if not isinstance(device, Device):
+            continue
+        site_id = getattr(device, "site_id", None)
+        try:
+            normalized_site_id = int(site_id) if site_id is not None else None
+        except (TypeError, ValueError):
+            normalized_site_id = None
+        if normalized_site_id is not None and normalized_site_id in grouped_rows:
+            grouped_rows[normalized_site_id].append(row)
+        else:
+            unallocated_rows.append(row)
+
+    snapshots = [
+        _build_site_backup_snapshot(site_name, grouped_rows.get(site_id, []))
+        for site_id, site_name in ordered_sites
+    ]
+    if unallocated_rows:
+        snapshots.append(_build_site_backup_snapshot("Unallocated", unallocated_rows))
+    return snapshots
+
+
+def _build_site_backup_overview(
+    site_snapshots: list[dict[str, object]],
+) -> dict[str, object]:
+    snapshot_rows = [dict(snapshot) for snapshot in site_snapshots if isinstance(snapshot, dict)]
+    total_devices = sum(int(snapshot.get("device_count") or 0) for snapshot in snapshot_rows)
+    backed_up_devices = sum(
+        int(snapshot.get("backed_up_device_count") or 0) for snapshot in snapshot_rows
+    )
+    overall_percentage = (
+        backed_up_devices / total_devices
+        if total_devices > 0
+        else 0.0
+    )
+    latest_backup_at = max(
+        (snapshot.get("last_backup_at") for snapshot in snapshot_rows if snapshot.get("last_backup_at")),
+        default=None,
+    )
+    ring_count = len(snapshot_rows)
+    visible_ratio = 0.78
+    palette = (
+        "#ff5a36",
+        "#1f7ae0",
+        "#19a974",
+        "#ffb100",
+        "#8f56ff",
+        "#e83e8c",
+        "#00a6b8",
+        "#f36f21",
+        "#5d6d7e",
+        "#c0392b",
+    )
+    rings: list[dict[str, object]] = []
+    if ring_count == 1:
+        radii = [42.0]
+        stroke_width = 7.4
+    elif ring_count > 1:
+        outer_radius = 44.0
+        inner_radius = 14.0
+        step = (outer_radius - inner_radius) / max(ring_count - 1, 1)
+        stroke_width = min(7.0, max(2.5, step * 0.7))
+        radii = [outer_radius - (index * step) for index in range(ring_count)]
+    else:
+        radii = []
+        stroke_width = 0.0
+
+    for index, snapshot in enumerate(snapshot_rows):
+        radius = radii[index] if index < len(radii) else 16.0
+        circumference = 2 * math.pi * radius
+        visible_length = circumference * visible_ratio
+        color = palette[index % len(palette)]
+        snapshot["swatch"] = color
+        rings.append(
+            {
+                "radius": f"{radius:.3f}",
+                "stroke_width": f"{stroke_width:.3f}",
+                "stroke": color,
+                "track_dasharray": f"{visible_length:.3f} {circumference:.3f}",
+                "progress_dasharray": (
+                    f"{visible_length * float(snapshot.get('backup_percentage') or 0.0):.3f} "
+                    f"{circumference:.3f}"
+                ),
+            }
+        )
+
+    return {
+        "rings": rings,
+        "site_rows": snapshot_rows,
+        "device_count": total_devices,
+        "backed_up_device_count": backed_up_devices,
+        "backup_percentage": overall_percentage,
+        "backup_percentage_label": f"{round(overall_percentage * 100)}%",
+        "last_backup_at": latest_backup_at,
+        "center_label": f"{round(overall_percentage * 100)}%",
+        "center_caption": "coverage" if total_devices else "idle",
+    }
+
+
+def _build_site_backup_overview_context() -> dict[str, object]:
+    sites = Site.query.order_by(Site.name.asc()).all()
+    latest_by_device = _latest_config_backups_by_device()
+    devices = Device.query.order_by(Device.hostname.asc()).all()
+    device_rows = [
+        {
+            "device": device,
+            "last_backup": latest_by_device.get(int(device.id)),
+        }
+        for device in devices
+    ]
+    site_backup_snapshots = _build_site_backup_snapshots(
+        sites=sites,
+        device_rows=device_rows,
+    )
+    return {
+        "site_backup_overview": _build_site_backup_overview(site_backup_snapshots),
+    }
+
+
+def _build_config_backup_operational_summary(
+    *,
+    device_rows: list[dict[str, object]],
+    latest_completed_by_device: dict[int, DeviceConfigBackup],
+    sla_hours: int,
+    require_host_key_approval: bool,
+) -> dict[str, object]:
+    now_utc = datetime.utcnow()
+    cutoff = now_utc - timedelta(hours=max(int(sla_hours or 24), 1))
+    ready_rows = [row for row in device_rows if bool(row.get("ready"))]
+    supported_rows = [row for row in device_rows if row.get("profile") is not None]
+
+    def _device_id(row: dict[str, object]) -> int | None:
+        device = row.get("device")
+        if not isinstance(device, Device):
+            return None
+        try:
+            return int(device.id)
+        except (TypeError, ValueError):
+            return None
+
+    backed_up_in_sla_count = 0
+    stale_ready_count = 0
+    never_backed_up_count = 0
+    failed_last_backup_count = 0
+    changed_count = 0
+    unchanged_count = 0
+    baseline_count = 0
+    latest_successful_backup_at = None
+    latest_failed_backup_at = None
+
+    gap_device_ids: set[int] = set()
+    blocked_device_ids: set[int] = set()
+    host_key_blocked_count = 0
+    missing_credentials_count = 0
+    unsupported_count = 0
+
+    for row in device_rows:
+        device_id = _device_id(row)
+        if device_id is None:
+            continue
+        latest_backup = row.get("last_backup")
+        latest_completed = latest_completed_by_device.get(device_id)
+
+        if row.get("profile") is None:
+            unsupported_count += 1
+            blocked_device_ids.add(device_id)
+            continue
+
+        if not row.get("has_ssh_credentials"):
+            missing_credentials_count += 1
+            blocked_device_ids.add(device_id)
+        if require_host_key_approval and not row.get("has_approved_host_key"):
+            host_key_blocked_count += 1
+            blocked_device_ids.add(device_id)
+        if not row.get("ready"):
+            blocked_device_ids.add(device_id)
+
+        if isinstance(latest_completed, DeviceConfigBackup):
+            if latest_successful_backup_at is None or (
+                latest_completed.collected_at and latest_completed.collected_at > latest_successful_backup_at
+            ):
+                latest_successful_backup_at = latest_completed.collected_at
+            if latest_completed.changed_since_last is True:
+                changed_count += 1
+            elif latest_completed.changed_since_last is False:
+                unchanged_count += 1
+            else:
+                baseline_count += 1
+
+        if row.get("ready"):
+            if (
+                isinstance(latest_completed, DeviceConfigBackup)
+                and latest_completed.collected_at is not None
+                and latest_completed.collected_at >= cutoff
+            ):
+                backed_up_in_sla_count += 1
+            else:
+                stale_ready_count += 1
+                gap_device_ids.add(device_id)
+            if latest_completed is None:
+                never_backed_up_count += 1
+                gap_device_ids.add(device_id)
+            if isinstance(latest_backup, DeviceConfigBackup) and latest_backup.status != "completed":
+                failed_last_backup_count += 1
+                gap_device_ids.add(device_id)
+                if latest_backup.collected_at and (
+                    latest_failed_backup_at is None or latest_backup.collected_at > latest_failed_backup_at
+                ):
+                    latest_failed_backup_at = latest_backup.collected_at
+
+    return {
+        "sla_hours": max(int(sla_hours or 24), 1),
+        "ready_device_count": len(ready_rows),
+        "supported_device_count": len(supported_rows),
+        "backed_up_in_sla_count": backed_up_in_sla_count,
+        "stale_ready_count": stale_ready_count,
+        "never_backed_up_count": never_backed_up_count,
+        "failed_last_backup_count": failed_last_backup_count,
+        "changed_count": changed_count,
+        "unchanged_count": unchanged_count,
+        "baseline_count": baseline_count,
+        "gap_device_count": len(gap_device_ids),
+        "blocked_device_count": len(blocked_device_ids),
+        "host_key_blocked_count": host_key_blocked_count,
+        "missing_credentials_count": missing_credentials_count,
+        "unsupported_count": unsupported_count,
+        "latest_successful_backup_at": latest_successful_backup_at,
+        "latest_failed_backup_at": latest_failed_backup_at,
+    }
+
+
+def _config_backup_ping_online_state(
+    device: Device,
+    *,
+    now: datetime | None = None,
+) -> bool | None:
+    ping_summary_max_age = get_ping_status_max_age_seconds(current_app.config)
+    ping_state = build_device_ping_snapshot(
+        device,
+        max_age_seconds=ping_summary_max_age,
+        now=now or datetime.utcnow(),
+    )
+    return ping_state.success if ping_state.is_recent else None
+
+
+def _config_backup_is_offline(
+    *,
+    status_label: str,
+    ping_online: bool | None,
+) -> bool:
+    return status_label == "Offline" or ping_online is False
+
+
+def _config_backup_readiness_reasons(
+    *,
+    profile: ConfigBackupProfile | None,
+    has_ssh_credentials: bool,
+    has_approved_host_key: bool,
+    require_host_key_approval: bool,
+    host: str,
+    is_offline: bool,
+) -> list[str]:
+    reasons: list[str] = []
+    if not profile:
+        reasons.append("No profile")
+    if not host:
+        reasons.append("Missing IP")
+    if is_offline:
+        reasons.append("Device offline")
+    if not has_ssh_credentials:
+        reasons.append("Missing SSH creds")
+    if require_host_key_approval and not has_approved_host_key:
+        reasons.append("Host key not approved")
+    return reasons
+
+
+def _build_config_backup_search_text(
+    *,
+    device: Device,
+    site_label: str,
+    profile: ConfigBackupProfile | None,
+    supported_sources: list[str],
+    status_label: str,
+    readiness_label: str,
+    readiness_reasons: list[str],
+    last_backup: DeviceConfigBackup | None,
+) -> str:
+    search_parts = [
+        device.hostname or "",
+        device.ip_address or "",
+        device.manufacturer or "",
+        device.model or "",
+        site_label,
+        status_label,
+        profile.label if profile else "Unsupported",
+        " ".join(supported_sources),
+        readiness_label,
+        " ".join(readiness_reasons),
+    ]
+    if isinstance(last_backup, DeviceConfigBackup):
+        search_parts.extend(
+            [
+                last_backup.source_label or "",
+                last_backup.vendor_profile or "",
+                last_backup.status or "",
+                (
+                    last_backup.collected_at.strftime("%Y-%m-%d %H:%M:%S")
+                    if last_backup.collected_at
+                    else ""
+                ),
+            ]
+        )
+    else:
+        search_parts.append("No backups yet")
+    return " ".join(part for part in search_parts if str(part).strip())
+
+
+def _config_backup_failure_output(backup: DeviceConfigBackup) -> str:
+    details = backup.details if isinstance(backup.details, dict) else {}
+    stdout_text = str(details.get("stdout") or "").strip()
+    stderr_text = str(details.get("stderr") or "").strip()
+    if stdout_text and stderr_text:
+        return f"{stdout_text}\n\n[stderr]\n{stderr_text}"
+    return stdout_text or stderr_text
+
+
+def _config_backup_history_change_state(
+    changed_since_last: bool | None,
+) -> dict[str, str]:
+    if changed_since_last is None:
+        return {"label": "Baseline", "class": "text-muted"}
+    if changed_since_last:
+        return {"label": "Changed", "class": "text-danger"}
+    return {"label": "Unchanged", "class": "text-success"}
+
+
+def _config_backup_failure_message(backup: DeviceConfigBackup) -> str:
+    details = backup.details if isinstance(backup.details, dict) else {}
+    return str(backup.error or details.get("target_message") or "").strip()
+
+
+def _build_config_backup_device_histories() -> list[dict[str, object]]:
+    backups = (
+        DeviceConfigBackup.query.order_by(
+            DeviceConfigBackup.device_id.asc(),
+            DeviceConfigBackup.collected_at.desc(),
+            DeviceConfigBackup.id.desc(),
+        ).all()
+    )
+    latest_attempt_identity_by_device: dict[int, tuple[str, str, str]] = {}
+    latest_attempt_failures_by_device: dict[int, list[dict[str, object]]] = defaultdict(list)
+    completed_by_device: dict[int, list[dict[str, object]]] = defaultdict(list)
+
+    for backup in backups:
+        try:
+            device_id = int(backup.device_id)
+        except (TypeError, ValueError):
+            continue
+        attempt_identity = (
+            str(backup.execution_id or ""),
+            str(backup.batch_id or ""),
+            backup.collected_at.isoformat() if backup.collected_at else "",
+        )
+        if device_id not in latest_attempt_identity_by_device:
+            latest_attempt_identity_by_device[device_id] = attempt_identity
+        if latest_attempt_identity_by_device[device_id] == attempt_identity and backup.status != "completed":
+            latest_attempt_failures_by_device[device_id].append(
+                {
+                    "id": int(backup.id),
+                    "source_label": backup.source_label,
+                    "collected_at": backup.collected_at,
+                    "message": _config_backup_failure_message(backup),
+                    "output": _config_backup_failure_output(backup),
+                }
+            )
+        if backup.status == "completed":
+            completed_by_device[device_id].append(
+                {
+                    "backup": backup,
+                    "change": _config_backup_history_change_state(backup.changed_since_last),
+                }
+            )
+
+    histories: list[dict[str, object]] = []
+    for device_id, completed_items in completed_by_device.items():
+        if not completed_items:
+            continue
+        latest_completed_backup = completed_items[0].get("backup")
+        if not isinstance(latest_completed_backup, DeviceConfigBackup):
+            continue
+        device = latest_completed_backup.device
+        site_label = device.site.name if device and device.site else "Unassigned"
+        latest_failures = latest_attempt_failures_by_device.get(device_id, [])
+        histories.append(
+            {
+                "device_id": device_id,
+                "device": device,
+                "hostname": (
+                    device.hostname
+                    if device and str(device.hostname or "").strip()
+                    else latest_completed_backup.host or f"Device {device_id}"
+                ),
+                "ip_address": (
+                    device.ip_address
+                    if device and str(device.ip_address or "").strip()
+                    else latest_completed_backup.host or "-"
+                ),
+                "site_label": site_label,
+                "history_items": completed_items,
+                "history_count": len(completed_items),
+                "latest_completed_at": latest_completed_backup.collected_at,
+                "latest_completed_source_label": latest_completed_backup.source_label,
+                "latest_attempt_failed": bool(latest_failures),
+                "latest_attempt_failures": latest_failures,
+            }
+        )
+
+    histories.sort(
+        key=lambda item: item.get("latest_completed_at") or datetime.min,
+        reverse=True,
+    )
+    return histories
+
+
+def _config_backup_request_wants_json_response() -> bool:
+    requested_with = str(request.headers.get("X-Requested-With") or "").strip().lower()
+    accepts_json = request.accept_mimetypes.best == "application/json"
+    return requested_with == "xmlhttprequest" or accepts_json
+
+
+def _build_backups_and_configs_context(
+    *,
+    backup_run_form: ConfigBackupRunForm,
+) -> dict[str, object]:
+    require_host_key_approval = bool(
+        current_app.config.get("SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL", True)
+    )
+    runtime_ok, runtime_message, runtime_name, configured_runtime = describe_sandbox_runtime(
+        current_app.config
+    )
+    latest_by_device = _latest_config_backups_by_device()
+    latest_completed_by_device = _latest_completed_config_backups_by_device()
+    devices = Device.query.order_by(Device.hostname.asc()).all()
+    summary_now = datetime.utcnow()
+    device_rows: list[dict[str, object]] = []
+    for device in devices:
+        profile = resolve_config_backup_profile(device)
+        host = str(device.ip_address or "").strip()
+        approved_key = find_approved_host_key(host, 22) if host else None
+        has_ssh_credentials = bool(str(device.ssh_username or "").strip() and (device.ssh_password or ""))
+        site_label = str(device.site.name if device.site else "Unassigned")
+        status_label = _normalize_status(device.status)
+        last_backup = latest_by_device.get(int(device.id))
+        ping_online = _config_backup_ping_online_state(device, now=summary_now)
+        is_offline = _config_backup_is_offline(
+            status_label=status_label,
+            ping_online=ping_online,
+        )
+        ready = bool(
+            profile
+            and has_ssh_credentials
+            and (not require_host_key_approval or approved_key is not None)
+            and host
+            and not is_offline
+        )
+        readiness_reasons = _config_backup_readiness_reasons(
+            profile=profile,
+            has_ssh_credentials=has_ssh_credentials,
+            has_approved_host_key=bool(approved_key),
+            require_host_key_approval=require_host_key_approval,
+            host=host,
+            is_offline=is_offline,
+        )
+        readiness_label = "Ready" if ready else "Blocked"
+        supported_sources = source_labels(profile) if profile else []
+        device_rows.append(
+            {
+                "device": device,
+                "profile": profile,
+                "supported_sources": supported_sources,
+                "has_ssh_credentials": has_ssh_credentials,
+                "has_approved_host_key": bool(approved_key),
+                "ready": ready,
+                "last_backup": last_backup,
+                "site_label": site_label,
+                "status_label": status_label,
+                "readiness_label": readiness_label,
+                "readiness_reasons": readiness_reasons,
+                "ping_online": ping_online,
+                "profile_label": profile.label if profile else "Unsupported",
+                "search_text": _build_config_backup_search_text(
+                    device=device,
+                    site_label=site_label,
+                    profile=profile,
+                    supported_sources=supported_sources,
+                    status_label=status_label,
+                    readiness_label=readiness_label,
+                    readiness_reasons=readiness_reasons,
+                    last_backup=last_backup,
+                ),
+            }
+        )
+
+    backup_sla_hours = max(int(current_app.config.get("CONFIG_BACKUP_SLA_HOURS", 24) or 24), 1)
+    backup_operational_summary = _build_config_backup_operational_summary(
+        device_rows=device_rows,
+        latest_completed_by_device=latest_completed_by_device,
+        sla_hours=backup_sla_hours,
+        require_host_key_approval=require_host_key_approval,
+    )
+    backup_runtime_state = _current_config_backup_state()
+    backup_runtime_state.update(
+        {
+            "runtime_connected": runtime_ok,
+            "runtime_message": runtime_message,
+            "runtime_name": runtime_name,
+            "configured_runtime": configured_runtime,
+        }
+    )
+    return {
+        "backup_run_form": backup_run_form,
+        "device_rows": device_rows,
+        "device_backup_histories": _build_config_backup_device_histories(),
+        "backup_operational_summary": backup_operational_summary,
+        "backup_runtime_state": backup_runtime_state,
+        "require_host_key_approval": require_host_key_approval,
+        "runtime_ok": runtime_ok,
+        "runtime_message": runtime_message,
+        "runtime_name": runtime_name,
+        "configured_runtime": configured_runtime,
+        "ready_device_count": sum(1 for row in device_rows if row.get("ready")),
+        "blocked_device_count": sum(1 for row in device_rows if not row.get("ready")),
+        "supported_device_count": sum(1 for row in device_rows if row.get("profile") is not None),
+    }
+
+
+@bp.route("/api/backups_and_configs/status", methods=["GET"])
+def backups_and_configs_status():
+    refresh = (request.args.get("refresh") or "").strip().lower() in {"1", "true", "yes"}
+    if refresh:
+        runtime_ok, runtime_message, runtime_name, configured_runtime = describe_sandbox_runtime(
+            current_app.config
+        )
+        payload = _set_config_backup_state(
+            runtime_connected=runtime_ok,
+            runtime_message=runtime_message,
+            runtime_name=runtime_name,
+            configured_runtime=configured_runtime,
+        )
+    else:
+        payload = _current_config_backup_state()
+    return jsonify({"ok": True, "status": payload})
+
+
 @bp.route("/backups_and_configs")
 def backups_and_configs():
-    return render_template("backups_and_configs.html")
+    backup_run_form = ConfigBackupRunForm()
+    backup_run_form.scope.data = _normalize_config_backup_scope(backup_run_form.scope.data)
+    return render_template(
+        "backups_and_configs.html",
+        **_build_backups_and_configs_context(backup_run_form=backup_run_form),
+    )
+
+
+@bp.route("/backups_and_configs/run", methods=["POST"])
+def run_backups_and_configs():
+    wants_json = _config_backup_request_wants_json_response()
+    denial_response = require_execution_enabled(
+        response_mode="json" if wants_json else "html"
+    )
+    if denial_response is not None:
+        return denial_response
+
+    backup_run_form = ConfigBackupRunForm()
+    if not backup_run_form.validate_on_submit():
+        error_message = "Choose a valid collection scope before starting backups."
+        if wants_json:
+            return jsonify({"ok": False, "error": error_message}), 400
+        flash(error_message, "warning")
+        return redirect(url_for("main.backups_and_configs"))
+
+    actor_id = current_user.id if current_user.is_authenticated else None
+    require_host_key_approval = bool(
+        current_app.config.get("SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL", True)
+    )
+    scope = _normalize_config_backup_scope(backup_run_form.scope.data)
+    device_ids = _to_int_list(request.form.getlist("device_ids"))
+    try:
+        plan_items = _resolve_config_backup_targets(
+            device_ids,
+            require_host_key_approval=require_host_key_approval,
+        )
+    except ExecutionValidationError as exc:
+        if wants_json:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        flash(str(exc), "danger")
+        return redirect(url_for("main.backups_and_configs"))
+
+    targets = [
+        target
+        for target in (item.get("target") for item in plan_items)
+        if isinstance(target, ExecutionTarget)
+    ]
+    missing_approvals = _find_unapproved_targets(
+        targets,
+        require_approval=require_host_key_approval,
+    )
+    if missing_approvals:
+        error_message = (
+            "Config backup blocked. Approve SSH host keys for all selected devices first: "
+            + ", ".join(missing_approvals)
+        )
+        if wants_json:
+            return jsonify({"ok": False, "error": error_message}), 409
+        flash(error_message, "danger")
+        return redirect(url_for("main.backups_and_configs"))
+
+    batch_id = new_execution_id()
+    runtime_ok, runtime_message, runtime_name, configured_runtime = describe_sandbox_runtime(
+        current_app.config
+    )
+    _set_config_backup_state(
+        runtime_connected=runtime_ok,
+        runtime_message=runtime_message,
+        runtime_name=runtime_name,
+        configured_runtime=configured_runtime,
+        execution_state="running",
+        execution_id=batch_id,
+        execution_scope=scope,
+        target_count=len(targets),
+    )
+    for target in targets:
+        _emit_config_backup_target_status(
+            execution_id=batch_id,
+            target=target,
+            status="queued",
+            message="Queued for backup.",
+        )
+
+    grouped_plan = _group_config_backup_plan(plan_items, scope=scope)
+    successful_rows = 0
+    failed_rows = 0
+    auto_approved_host_keys = 0
+
+    def _backup_output_handler(
+        stream: str,
+        line: str,
+        target: ExecutionTarget | None,
+    ) -> None:
+        _emit_config_backup_output(
+            execution_id=batch_id,
+            stream=stream,
+            line=line,
+            target=target,
+        )
+
+    def _backup_status_handler(
+        target: ExecutionTarget,
+        status: str,
+        message: str | None,
+    ) -> None:
+        _emit_config_backup_target_status(
+            execution_id=batch_id,
+            target=target,
+            status=status,
+            message=message,
+        )
+
+    for group in grouped_plan:
+        profile = group.get("profile")
+        if not isinstance(profile, ConfigBackupProfile):
+            continue
+        group_targets = [
+            target
+            for target in group.get("targets", [])
+            if isinstance(target, ExecutionTarget)
+        ]
+        execution_id = new_execution_id()
+        sandbox_request = SandboxExecutionRequest(
+            execution_id=execution_id,
+            script_name=f"Config backup [{profile.label}]",
+            commands=list(group.get("commands") or []),
+            targets=group_targets,
+            requested_by=actor_id,
+            wrapper_name=profile.wrapper_name,
+            dry_run_override=False,
+            max_concurrency_override=max(1, len(group.get("targets", []))),
+        )
+        collected_at = datetime.utcnow()
+        try:
+            sandbox_result = launch_sandbox_execution(
+                sandbox_request,
+                current_app.config,
+                output_handler=_backup_output_handler,
+                status_handler=_backup_status_handler,
+            )
+            output_summary = _extract_execution_output_summary(sandbox_result.stdout) or {}
+            summary_targets = (
+                output_summary.get("targets")
+                if isinstance(output_summary.get("targets"), list)
+                else []
+            )
+            auto_approved_host_keys += _persist_container_learned_host_keys(
+                summary_targets,
+                actor_id=actor_id,
+            )
+            group_completed, group_failed = _persist_config_backup_group_results(
+                batch_id=batch_id,
+                execution_id=execution_id,
+                group=group,
+                summary_targets=summary_targets,
+                runtime=sandbox_result.runtime,
+                collected_at=collected_at,
+                actor_id=actor_id,
+                default_error=sandbox_result.stderr or None,
+            )
+        except SandboxExecutionError as exc:
+            for target in group_targets:
+                _emit_config_backup_output(
+                    execution_id=batch_id,
+                    stream="stderr",
+                    line=str(exc),
+                    target=target,
+                )
+                _emit_config_backup_target_status(
+                    execution_id=batch_id,
+                    target=target,
+                    status="failed",
+                    message=str(exc),
+                )
+            group_completed, group_failed = _persist_config_backup_group_results(
+                batch_id=batch_id,
+                execution_id=execution_id,
+                group=group,
+                summary_targets=[],
+                runtime=effective_sandbox_runtime(wrapper_name=profile.wrapper_name),
+                collected_at=collected_at,
+                actor_id=actor_id,
+                default_error=str(exc),
+            )
+        successful_rows += group_completed
+        failed_rows += group_failed
+
+    status_payload = _set_config_backup_state(
+        runtime_connected=runtime_ok,
+        runtime_message=runtime_message,
+        runtime_name=runtime_name,
+        configured_runtime=configured_runtime,
+        execution_state="completed" if failed_rows == 0 else "failed",
+        execution_id=batch_id,
+        execution_scope=scope,
+        target_count=len(targets),
+    )
+    record_audit_event(
+        actor_id=actor_id,
+        event_type="config_backup_batch_completed",
+        entity_type="config_backup",
+        details={
+            "batch_id": batch_id,
+            "device_count": len(plan_items),
+            "scope": scope,
+            "successful_backups": successful_rows,
+            "failed_backups": failed_rows,
+            "auto_approved_host_keys": auto_approved_host_keys,
+            "endpoint": request.endpoint,
+            "method": request.method,
+            "path": request.path,
+        },
+        ip_address=get_client_ip(),
+    )
+    if successful_rows and not failed_rows:
+        message = f"Config backups completed successfully: {successful_rows} artifact(s) stored."
+        category = "success"
+        ok = True
+    elif successful_rows and failed_rows:
+        message = (
+            "Config backups completed with partial failures: "
+            f"{successful_rows} succeeded, {failed_rows} failed."
+        )
+        category = "warning"
+        ok = True
+    else:
+        message = "Config backups failed for all requested sources."
+        category = "danger"
+        ok = False
+    if wants_json:
+        return jsonify(
+            {
+                "ok": ok,
+                "message": message,
+                "category": category,
+                "execution_id": batch_id,
+                "successful_backups": successful_rows,
+                "failed_backups": failed_rows,
+                "status": status_payload,
+            }
+        )
+    flash(message, category)
+    return redirect(url_for("main.backups_and_configs"))
+
+
+@bp.route("/backups_and_configs/<int:backup_id>")
+def backup_and_config_detail(backup_id: int):
+    backup = DeviceConfigBackup.query.get_or_404(backup_id)
+    previous_backup = (
+        DeviceConfigBackup.query.filter(
+            DeviceConfigBackup.device_id == backup.device_id,
+            DeviceConfigBackup.vendor_profile == backup.vendor_profile,
+            DeviceConfigBackup.source_name == backup.source_name,
+            DeviceConfigBackup.status == "completed",
+            DeviceConfigBackup.id < backup.id,
+        )
+        .order_by(DeviceConfigBackup.id.desc())
+        .first()
+    )
+    diff_text = ""
+    if previous_backup and previous_backup.config_text and backup.config_text:
+        diff_text = "\n".join(
+            difflib.unified_diff(
+                previous_backup.config_text.splitlines(),
+                backup.config_text.splitlines(),
+                fromfile=f"backup-{previous_backup.id}",
+                tofile=f"backup-{backup.id}",
+                lineterm="",
+            )
+        )
+    return render_template(
+        "backup_detail.html",
+        backup=backup,
+        previous_backup=previous_backup,
+        diff_text=diff_text,
+    )
+
+
+@bp.route("/backups_and_configs/<int:backup_id>/download")
+def download_backup_and_config(backup_id: int):
+    backup = DeviceConfigBackup.query.get_or_404(backup_id)
+    if not backup.config_text:
+        abort(404)
+    filename = render_backup_filename(
+        hostname=backup.device.hostname if backup.device else "device",
+        source_name=backup.source_name,
+        collected_at=backup.collected_at.isoformat() if backup.collected_at else "",
+    )
+    response = Response(backup.config_text, mimetype="text/plain")
+    response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
 
 
 def _script_execution_matches_device(run: ScriptExecution, device_id: int) -> bool:

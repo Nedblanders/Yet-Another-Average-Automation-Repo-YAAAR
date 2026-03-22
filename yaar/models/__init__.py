@@ -19,6 +19,7 @@ from yaar.models.device_interface_neighbor import DeviceInterfaceNeighbor
 from yaar.models.device_interface_sample import DeviceInterfaceSample
 from yaar.models.device_route import DeviceRoute
 from yaar.models.device_change import DeviceChange
+from yaar.models.device_config_backup import DeviceConfigBackup
 from yaar.models.poll_job import PollJob
 from yaar.models.poll_job_run import PollJobRun
 from yaar.models.poller_command import PollerCommand
@@ -57,6 +58,7 @@ __all__ = [
     "DeviceInterfaceSample",
     "DeviceRoute",
     "DeviceChange",
+    "DeviceConfigBackup",
     "PollJob",
     "PollJobRun",
     "PollerCommand",

@@ -1,0 +1,93 @@
+{% extends 'base.html' %}
+{% block title %}Backup Detail{% endblock %}
+
+{% block main %}
+  <div class="container py-3">
+    <div class="d-flex flex-column flex-lg-row justify-content-between align-items-lg-start gap-3 mb-4">
+      <div>
+        <h1 class="mb-1">{{ backup.device.hostname if backup.device else backup.host }}</h1>
+        <p class="text-muted mb-0">{{ backup.source_label }} | {{ backup.collected_at.strftime('%Y-%m-%d %H:%M:%S') }}</p>
+      </div>
+      <div class="d-flex gap-2">
+        {% if backup.config_text %}
+          <a href="{{ url_for('main.download_backup_and_config', backup_id=backup.id) }}" class="btn btn-primary">Download</a>
+        {% endif %}
+        <a href="{{ url_for('main.backups_and_configs') }}" class="btn btn-outline-secondary">Back</a>
+      </div>
+    </div>
+
+    <div class="row g-3 mb-4">
+      <div class="col-12 col-lg-3">
+        <div class="card shadow-sm h-100">
+          <div class="card-body">
+            <div class="text-uppercase text-muted small mb-2">Status</div>
+            <div class="fw-semibold">{{ backup.status|title }}</div>
+            {% if backup.error %}
+              <div class="small text-danger mt-2">{{ backup.error }}</div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-lg-3">
+        <div class="card shadow-sm h-100">
+          <div class="card-body">
+            <div class="text-uppercase text-muted small mb-2">Profile</div>
+            <div class="fw-semibold">{{ backup.vendor_profile }}</div>
+            <div class="small text-muted">{{ backup.wrapper_name }} via {{ backup.strategy }}</div>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-lg-3">
+        <div class="card shadow-sm h-100">
+          <div class="card-body">
+            <div class="text-uppercase text-muted small mb-2">Size</div>
+            <div class="fw-semibold">{{ backup.byte_count }} bytes</div>
+            <div class="small text-muted">{{ backup.line_count }} lines</div>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-lg-3">
+        <div class="card shadow-sm h-100">
+          <div class="card-body">
+            <div class="text-uppercase text-muted small mb-2">Change</div>
+            {% if backup.changed_since_last is none %}
+              <div class="fw-semibold text-muted">Baseline</div>
+            {% elif backup.changed_since_last %}
+              <div class="fw-semibold text-danger">Changed</div>
+            {% else %}
+              <div class="fw-semibold text-success">Unchanged</div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-header bg-white">
+        <h2 class="h5 mb-0">Configuration</h2>
+      </div>
+      <div class="card-body">
+        {% if backup.config_text %}
+          <pre class="mb-0 small">{{ backup.config_text }}</pre>
+        {% else %}
+          <p class="text-muted mb-0">No configuration content was stored for this attempt.</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card shadow-sm">
+      <div class="card-header bg-white">
+        <h2 class="h5 mb-0">Diff vs Previous</h2>
+      </div>
+      <div class="card-body">
+        {% if previous_backup and diff_text %}
+          <pre class="mb-0 small">{{ diff_text }}</pre>
+        {% elif previous_backup %}
+          <p class="text-muted mb-0">No textual changes from backup {{ previous_backup.id }}.</p>
+        {% else %}
+          <p class="text-muted mb-0">No previous completed backup exists for this source.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+{% endblock %}

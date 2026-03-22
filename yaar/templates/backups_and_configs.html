@@ -1,29 +1,436 @@
-﻿{% extends 'base.html' %}
+{% extends 'base.html' %}
 {% block title %}Backups and Configs{% endblock %}
 
 {% block main %}
-  <div class="container">
-    <div class="mb-4">
+  <div class="container py-3">
+    <div class="d-flex flex-column flex-lg-row justify-content-between align-items-lg-end gap-3 mb-4">
       <div>
         <h1 class="mb-1">Backups and Configs</h1>
-        <p class="text-muted mb-0">Automation tools</p>
+        <p class="text-muted mb-0">Multivendor configuration collection using vendor-aware SSH pull profiles.</p>
+      </div>
+      <div class="d-flex flex-column align-items-lg-end gap-2">
+        <div class="text-muted small text-lg-end">
+          <div><strong>Runtime:</strong> {{ runtime_name }}</div>
+          <div><strong>Status:</strong> {% if runtime_ok %}Ready{% else %}Unavailable{% endif %}</div>
+        </div>
+        <button
+          type="button"
+          class="btn btn-outline-secondary btn-sm"
+          data-bs-toggle="modal"
+          data-bs-target="#backupExecutionStatusModal"
+        >
+          Backup execution status
+        </button>
       </div>
     </div>
-    <div class="card shadow-sm">
-      <div class="card-body p-4 p-md-5">
-        <div class="d-flex align-items-start gap-3">
-          <i class="bi bi-archive fs-3 text-dark"></i>
-          <div>
-            <h2 class="h5 mb-2">Feature in Development</h2>
-            <p class="mb-2">
-              Backups and Configs is currently in development and is not yet available.
-            </p>
-            <p class="text-muted mb-0">
-              Thanks for your patience while we build a safe and reliable automation experience.
-            </p>
+
+    <div id="backupExecutionAlert" class="d-none mb-4" role="alert"></div>
+
+    <div class="modal fade" id="backupExecutionStatusModal" tabindex="-1" aria-labelledby="backupExecutionStatusModalLabel" aria-hidden="true">
+      <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+          <div class="modal-header">
+            <div>
+              <h2 class="modal-title fs-5" id="backupExecutionStatusModalLabel">Backup Execution Status</h2>
+              <div class="text-muted small">Monitor sandbox readiness, per-device progress, and failed output while backups run.</div>
+            </div>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+              <span class="badge text-bg-secondary align-self-center" id="backupRuntimeStatusBadge">Unknown</span>
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="backupRefreshRuntimeBtn">Refresh sandbox</button>
+            </div>
+            <div class="row g-3">
+              <div class="col-12 col-lg-4">
+                <div class="backup-runtime-card h-100">
+                  <div class="text-uppercase text-muted small">Execution sandbox</div>
+                  <div class="small text-muted mt-2" id="backupRuntimeStatusMessage">Not checked.</div>
+                  <div class="small text-muted mt-3" id="backupRuntimeUpdatedAt">Updated: -</div>
+                </div>
+              </div>
+              <div class="col-12 col-lg-8">
+                <div class="backup-runtime-card h-100">
+                  <div class="d-flex flex-column flex-md-row justify-content-between align-items-start gap-3">
+                    <div>
+                      <div class="text-uppercase text-muted small">Execution state</div>
+                      <div class="fw-semibold" id="backupExecutionStateText">Idle</div>
+                      <div class="small text-muted" id="backupExecutionStateDetail">No active backup execution.</div>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2">
+                      <span class="backup-summary-chip" id="backupSelectedDeviceChip">0 devices selected</span>
+                      <span class="backup-summary-chip" id="backupScopeChip">Scope: {{ backup_run_form.scope.data or 'preferred' }}</span>
+                    </div>
+                  </div>
+                  <div class="progress mt-3" style="height: 0.7rem;">
+                    <div
+                      class="progress-bar"
+                      id="backupExecutionProgressBar"
+                      role="progressbar"
+                      style="width: 0%;"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      aria-valuenow="0"
+                    ></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mt-4 mb-2">
+              <div>
+                <h3 class="h6 mb-0">Device progress</h3>
+                <div class="text-muted small">Inspect each device to review the latest output and failure detail.</div>
+              </div>
+              <div class="small text-muted" id="backupProgressTableSummary">0 selected devices</div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-striped table-hover align-middle mb-0">
+                <thead class="table-dark">
+                  <tr>
+                    <th>Device</th>
+                    <th>Status</th>
+                    <th>Site</th>
+                    <th>Profile</th>
+                    <th>Last update</th>
+                    <th class="text-end">View</th>
+                  </tr>
+                </thead>
+                <tbody id="backupProgressTableBody">
+                  <tr>
+                    <td colspan="6" class="text-center text-muted py-4">Select ready devices to view backup progress.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
     </div>
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-header bg-white">
+        <h2 class="h5 mb-1">Backup Management</h2>
+        <p class="text-muted mb-0 small">Filter devices, check reachability, and launch configuration collection.</p>
+      </div>
+      <div class="card-body">
+        <ul class="nav nav-tabs mb-3" id="backupDeviceViewTabs" role="tablist">
+          <li class="nav-item" role="presentation">
+            <button class="nav-link active" type="button" data-backup-view="ready">
+              Ready to Back Up
+              <span class="badge text-bg-secondary ms-1" id="backupTabCountReady">{{ ready_device_count }}</span>
+            </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" type="button" data-backup-view="blocked">
+              Blocked
+              <span class="badge text-bg-secondary ms-1" id="backupTabCountBlocked">{{ blocked_device_count }}</span>
+            </button>
+          </li>
+        </ul>
+        <div class="row g-2 align-items-end mb-3">
+          <div class="col-12 col-lg-5">
+            <label class="form-label mb-1" for="backupDeviceSearchInput">Search devices</label>
+            <input
+              id="backupDeviceSearchInput"
+              type="search"
+              class="form-control"
+              placeholder="Search hostname, IP, site, profile, status, backup source, etc."
+              autocomplete="off"
+            >
+          </div>
+          <div class="col-6 col-lg-2">
+            <label class="form-label mb-1" for="backupDeviceSiteFilter">Site</label>
+            <select id="backupDeviceSiteFilter" class="form-select">
+              <option value="">All sites</option>
+            </select>
+          </div>
+          <div class="col-6 col-lg-2">
+            <label class="form-label mb-1" for="backupDeviceProfileFilter">Profile</label>
+            <select id="backupDeviceProfileFilter" class="form-select">
+              <option value="">All profiles</option>
+            </select>
+          </div>
+          <div class="col-6 col-lg-2">
+            <label class="form-label mb-1" for="backupDeviceStatusFilter">Status</label>
+            <select id="backupDeviceStatusFilter" class="form-select">
+              <option value="">All statuses</option>
+            </select>
+          </div>
+        </div>
+        <div class="row g-2 align-items-end mb-3">
+          <div class="col-12 col-md-6 col-lg-3">
+            <label class="form-label mb-1" for="backupDeviceIpFilter">IP address</label>
+            <input
+              id="backupDeviceIpFilter"
+              type="search"
+              class="form-control"
+              placeholder="Filter exact or partial IP"
+              autocomplete="off"
+            >
+          </div>
+          <div class="col-6 col-md-3 col-lg-2">
+            <label class="form-label mb-1" for="backupDevicePageSize">Rows</label>
+            <select id="backupDevicePageSize" class="form-select">
+              <option value="10" selected>10</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
+          <div class="col-6 col-md-3 col-lg-2">
+            <button type="button" class="btn btn-outline-secondary w-100" id="backupDeviceClearFilters">
+              Clear filters
+            </button>
+          </div>
+          <div class="col-12 col-lg-5 text-lg-end">
+            <div class="small text-muted" id="backupDeviceTableSummary">Showing 0 devices</div>
+          </div>
+        </div>
+        <form method="post" action="{{ url_for('main.run_backups_and_configs') }}" id="backupRunForm">
+          {{ backup_run_form.hidden_tag() }}
+          <div class="row g-3 align-items-end mb-3">
+            <div class="col-12 col-lg-4">
+              {{ backup_run_form.scope.label(class='form-label') }}
+              {{ backup_run_form.scope(class='form-select', id='backupRunScope') }}
+            </div>
+            <div class="col-12 col-lg-8 text-lg-end">
+              {{ backup_run_form.submit(class='btn btn-primary', id='backupRunSubmit') }}
+            </div>
+          </div>
+          <div class="table-responsive-lg">
+            <table class="table table-striped table-hover align-middle">
+              <thead class="table-dark">
+                <tr>
+                  <th style="width: 48px;">Select</th>
+                  <th>Device</th>
+                  <th>Site</th>
+                  <th>Profile</th>
+                  <th>Readiness</th>
+                  <th>Last backup</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in device_rows %}
+                  <tr
+                    data-backup-device-row
+                    data-device-id="{{ row.device.id }}"
+                    data-hostname="{{ row.device.hostname }}"
+                    data-site="{{ row.site_label|lower }}"
+                    data-site-label="{{ row.site_label }}"
+                    data-profile="{{ row.profile_label|lower }}"
+                    data-profile-label="{{ row.profile_label }}"
+                    data-status="{{ row.status_label|lower }}"
+                    data-status-label="{{ row.status_label }}"
+                    data-readiness="{{ row.readiness_label|lower }}"
+                    data-readiness-title="{{ row.readiness_reasons|join(' | ') }}"
+                    data-ip="{{ (row.device.ip_address or '')|lower }}"
+                    data-search="{{ row.search_text }}"
+                  >
+                    <td>
+                      <input
+                        class="form-check-input"
+                        data-backup-device-checkbox
+                        type="checkbox"
+                        name="device_ids"
+                        value="{{ row.device.id }}"
+                        {% if not row.ready %}disabled{% endif %}
+                      >
+                    </td>
+                    <td>
+                      <div class="d-flex align-items-center gap-1 fw-semibold">
+                        {% if row.ping_online is sameas true %}
+                          <i class="bi bi-check-circle-fill text-success device-ping-status-icon" aria-label="Reachable" title="Reachable (latest ping success)"></i>
+                        {% elif row.ping_online is sameas false %}
+                          <i class="bi bi-x-circle-fill text-danger device-ping-status-icon" aria-label="Unreachable" title="Unreachable (latest ping failed)"></i>
+                        {% else %}
+                          <i class="bi bi-dash-circle-fill text-muted device-ping-status-icon" aria-label="Unknown reachability" title="No recent ping result"></i>
+                        {% endif %}
+                        <span>{{ row.device.hostname }}</span>
+                      </div>
+                      <div class="small text-muted">
+                        {{ row.device.ip_address }}
+                        {% if row.device.manufacturer %} | {{ row.device.manufacturer }}{% endif %}
+                        {% if row.device.model %} | {{ row.device.model }}{% endif %}
+                      </div>
+                    </td>
+                    <td>{{ row.site_label }}</td>
+                    <td>
+                      {% if row.profile %}
+                        <div class="fw-semibold">{{ row.profile_label }}</div>
+                        <div class="small text-muted">{{ row.supported_sources|join(', ') }}</div>
+                      {% else %}
+                        <span class="text-muted">Unsupported</span>
+                      {% endif %}
+                    </td>
+                    <td>
+                      {% if not row.ready %}
+                        <span
+                          class="backup-blocked-indicator"
+                          title="{{ row.readiness_reasons|join(' | ') }}"
+                          aria-label="Blocked: {{ row.readiness_reasons|join(', ') }}"
+                        >
+                          <i class="bi bi-exclamation-triangle-fill text-warning"></i>
+                        </span>
+                      {% endif %}
+                    </td>
+                    <td>
+                      {% if row.last_backup %}
+                        <div class="fw-semibold">{{ row.last_backup.source_label }}</div>
+                        <div class="small text-muted">{{ row.last_backup.collected_at.strftime('%Y-%m-%d %H:%M:%S') }}</div>
+                        <div class="small">
+                          <a href="{{ url_for('main.backup_and_config_detail', backup_id=row.last_backup.id) }}">View</a>
+                        </div>
+                      {% else %}
+                        <span class="text-muted">No backups yet</span>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+                {% if device_rows %}
+                  <tr id="backupDeviceTableNoResults" class="d-none">
+                    <td colspan="6" class="text-muted text-center py-4">No devices match the current filters.</td>
+                  </tr>
+                {% else %}
+                  <tr>
+                    <td colspan="6" class="text-muted text-center py-4">No devices available.</td>
+                  </tr>
+                {% endif %}
+              </tbody>
+            </table>
+          </div>
+          <div class="d-flex flex-column flex-lg-row justify-content-between align-items-center gap-2 mt-3">
+            <div class="small text-muted" id="backupDeviceTablePageInfo">Showing 0 of 0</div>
+            <nav aria-label="Backup device table pagination">
+              <ul class="pagination pagination-sm mb-0" id="backupDeviceTablePagination"></ul>
+            </nav>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card shadow-sm">
+      <div class="card-header bg-white">
+        <h2 class="h5 mb-1">Stored Configurations</h2>
+        <p class="text-muted mb-0 small">Devices with completed configuration backups. Expand a device to review its stored history.</p>
+      </div>
+      <div class="card-body">
+        {% if device_backup_histories %}
+          <div class="accordion" id="deviceBackupHistoryAccordion">
+            {% for history in device_backup_histories %}
+              <div class="accordion-item">
+                <h2 class="accordion-header" id="deviceBackupHistoryHeading{{ history.device_id }}">
+                  <button
+                    class="accordion-button collapsed"
+                    type="button"
+                    data-bs-toggle="collapse"
+                    data-bs-target="#deviceBackupHistory{{ history.device_id }}"
+                    aria-expanded="false"
+                    aria-controls="deviceBackupHistory{{ history.device_id }}"
+                  >
+                    <div class="d-flex flex-column flex-lg-row align-items-lg-center justify-content-between w-100 gap-2 me-3">
+                      <div>
+                        <div class="fw-semibold">{{ history.hostname }}</div>
+                        <div class="small text-muted">
+                          {{ history.ip_address }}
+                          {% if history.site_label %} | {{ history.site_label }}{% endif %}
+                        </div>
+                      </div>
+                      <div class="d-flex flex-wrap align-items-center gap-2 small">
+                        <span class="text-muted">
+                          Latest {{ history.latest_completed_source_label }} {{ history.latest_completed_at.strftime('%Y-%m-%d %H:%M:%S') if history.latest_completed_at else 'Unknown' }}
+                        </span>
+                        <span class="badge text-bg-light">{{ history.history_count }} stored</span>
+                        {% if history.latest_attempt_failed %}
+                          <span class="badge text-bg-warning">Last attempt failed</span>
+                        {% endif %}
+                      </div>
+                    </div>
+                  </button>
+                </h2>
+                <div
+                  id="deviceBackupHistory{{ history.device_id }}"
+                  class="accordion-collapse collapse"
+                  aria-labelledby="deviceBackupHistoryHeading{{ history.device_id }}"
+                  data-bs-parent="#deviceBackupHistoryAccordion"
+                >
+                  <div class="accordion-body">
+                    {% if history.latest_attempt_failed %}
+                      <div class="alert alert-warning py-2 small mb-3">
+                        <div class="fw-semibold mb-1">Last backup attempt was unsuccessful.</div>
+                        {% for failure in history.latest_attempt_failures %}
+                          <div>
+                            <strong>{{ failure.source_label }}:</strong>
+                            {{ failure.message or 'No failure detail was recorded.' }}
+                          </div>
+                          {% if failure.output %}
+                            <details class="mt-2">
+                              <summary>View captured output</summary>
+                              <pre class="backup-terminal backup-terminal--detail mt-2 mb-0">{{ failure.output }}</pre>
+                            </details>
+                          {% endif %}
+                        {% endfor %}
+                      </div>
+                    {% endif %}
+                    <div class="backup-history-scroll">
+                      <div class="table-responsive">
+                        <table class="table table-sm align-middle mb-0">
+                          <thead>
+                            <tr>
+                              <th>Collected</th>
+                              <th>Source</th>
+                              <th>Change</th>
+                              <th>Size</th>
+                              <th class="text-end"></th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {% for history_item in history.history_items %}
+                              <tr>
+                                <td>{{ history_item.backup.collected_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                                <td>
+                                  <div class="fw-semibold">{{ history_item.backup.source_label }}</div>
+                                  <div class="small text-muted">{{ history_item.backup.vendor_profile }}</div>
+                                </td>
+                                <td>
+                                  <span class="{{ history_item.change.class }}">{{ history_item.change.label }}</span>
+                                </td>
+                                <td>{{ history_item.backup.byte_count }} bytes</td>
+                                <td class="text-end">
+                                  <a
+                                    href="{{ url_for('main.backup_and_config_detail', backup_id=history_item.backup.id) }}"
+                                    class="btn btn-sm btn-outline-secondary"
+                                  >
+                                    View
+                                  </a>
+                                </td>
+                              </tr>
+                            {% endfor %}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="text-muted text-center py-4">No completed configuration backups have been stored yet.</div>
+        {% endif %}
+      </div>
+    </div>
   </div>
+{% endblock %}
+
+{% block code %}
+  <script nonce="{{ csp_nonce }}">
+    window.YAAR_BACKUP_CONFIG = {{ {
+      "runtimeState": backup_runtime_state,
+      "statusEndpoint": url_for('main.backups_and_configs_status'),
+      "runEndpoint": url_for('main.run_backups_and_configs'),
+      "csrfToken": csrf_token(),
+    }|tojson }};
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='JS/backups_and_configs.js') }}" nonce="{{ csp_nonce }}"></script>
 {% endblock %}

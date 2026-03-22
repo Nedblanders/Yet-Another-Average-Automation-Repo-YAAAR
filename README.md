@@ -113,16 +113,22 @@ Script execution remains gated and disabled by default:
 script_execution_enabled = false
 script_sandbox_runtime = docker
 script_sandbox_dry_run = true
-script_sandbox_require_host_key_approval = false
+script_sandbox_require_host_key_approval = true
+script_sandbox_image = yaar-script-sandbox:latest
+script_sandbox_network_mode = bridge
+script_sandbox_timeout_seconds = 300
 ```
 
-When enabled for development, the launcher API uses a containerized sandbox preflight path.
-Keep `script_sandbox_dry_run = true` until command policy and approval workflow controls are implemented.
+The launcher now executes inside a Docker sandbox. Host-side SSH execution has been removed from the app runtime.
+`script_sandbox_network_mode = bridge` is the practical default because the sandbox must be able to reach managed devices over SSH.
+Keep `script_sandbox_dry_run = true` until you are ready to run production executions inside the container.
+`script_sandbox_require_host_key_approval = true` is the safer default for real deployments; set it to `false` only if you want TOFU auto-learning.
 The Script Launcher executes approved scripts against selected devices and stores execution history (`/history`) including stdout/stderr.
 Administrators can switch execution mode directly on the Script Launcher page using the runtime mode toggle (`Dry-run` / `Production`).
+The sandbox image is built from `Dockerfile.script-sandbox` and uses `requirements-sandbox.txt` so the web app no longer needs to ship the SSH client dependency itself.
 
 ## SSH host key approvals (optional gate)
-If you enable `script_sandbox_require_host_key_approval = true`, script execution is blocked until each target `host:port` has an approved key.
+If you enable `script_sandbox_require_host_key_approval = true`, sandbox execution is blocked until each target `host:port` has an approved key.
 
 1. Sign in as an administrator.
 2. Open `Settings` -> `Security` -> `SSH Host Key Approvals`.
@@ -141,11 +147,27 @@ Paste the full line (for example `ssh-ed25519 AAAA...`) into the `Public key` fi
 - Real-time UI not updating: run `.\docker_management.ps1 --check` and confirm Redis container is running and port mapping exists.
 - Broker health check: `GET /api/health/broker` returns `200` when healthy, `503` when unhealthy.
 - Polling appears stale: confirm the poller node is running, the node heartbeat is updating, and device poller-group membership matches the poller host.
+- Sandbox execution fails to start: confirm the sandbox image exists locally or in your registry and that Docker can run containers with the configured network mode.
 - Increase logging detail:
 ```ini
 [logging]
 level = DEBUG
 ```
+
+## Backups and Configs
+The Backups and Configs page uses vendor-aware SSH pull profiles and stores versioned backup artifacts in the application database.
+
+Current collection profiles:
+- Cisco IOS/NX-OS: `show running-config` and `show startup-config`
+- Arista EOS: `show running-config` and `show startup-config`
+- Juniper Junos: `show configuration | display set | no-more`
+
+Operational notes:
+- The default strategy is pull-based CLI collection over SSH.
+- SSH host-key approval follows `script_sandbox_require_host_key_approval`.
+- Devices need a stored SSH username and password to be backup-ready.
+- `default_scope = preferred` captures the primary source per vendor; `all_supported` captures every supported source for that profile.
+- SCP/SFTP/TFTP export is not the default collector in this implementation; treat it as a future extension for vendor-specific cases.
 
 ## Optional: Adjust poll intervals
 ```ini
