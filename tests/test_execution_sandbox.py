@@ -67,6 +67,7 @@ from yaar.execution_sandbox import (
     normalize_commands,
     normalize_targets,
 )
+from yaar.docker_sandbox_runner import render_command_output_lines
 
 
 class ExecutionSandboxTests(unittest.TestCase):
@@ -301,6 +302,22 @@ class ExecutionSandboxTests(unittest.TestCase):
         self.assertEqual(status_events[0][1], "running")
         self.assertEqual(status_events[0][2], "sandbox is active")
         self.assertIsInstance(status_events[0][0], ExecutionTarget)
+
+    def test_render_command_output_lines_redacts_sensitive_output(self) -> None:
+        lines = render_command_output_lines(
+            "edge-01",
+            "<redacted>",
+            "username admin secret 5 very-secret-value",
+        )
+        self.assertEqual(lines, ["[edge-01] <redacted output suppressed>"])
+
+    def test_render_command_output_lines_preserves_non_sensitive_output(self) -> None:
+        lines = render_command_output_lines(
+            "edge-01",
+            "show version",
+            "line one\nline two",
+        )
+        self.assertEqual(lines, ["[edge-01] line one", "[edge-01] line two"])
 
 if __name__ == "__main__":
     unittest.main()

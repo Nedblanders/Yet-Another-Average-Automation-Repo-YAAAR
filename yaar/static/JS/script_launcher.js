@@ -5,11 +5,19 @@
   const runtimeState = config.runtimeState && typeof config.runtimeState === "object" ? config.runtimeState : {};
   const csrfToken = String(config.csrfToken || "");
   const scriptExecutionEnabled = Boolean(config.scriptExecutionEnabled);
+  const currentUserIsAdmin = Boolean(config.currentUserIsAdmin);
   const canToggleMode = Boolean(config.canToggleMode) && scriptExecutionEnabled;
+  const approversEndpoint = String(config.approversEndpoint || "");
   const statusEndpoint = String(config.statusEndpoint || "");
   const executeEndpoint = String(config.executeEndpoint || "");
   const testCredentialsEndpoint = String(config.testCredentialsEndpoint || "");
   const modeEndpoint = String(config.modeEndpoint || "");
+  const approvalDecisionEndpointTemplate = String(
+    config.approvalDecisionEndpointTemplate || "/api/history/0/approval_decision",
+  );
+  const approvalQueueStorageKey = String(
+    config.approvalQueueStorageKey || "yaar.scriptLauncherExecutionApprovals",
+  );
 
   const scriptMap = new Map(scripts.map((item) => [String(item.id), item]));
   const deviceMap = new Map(devices.map((item) => [Number(item.id), item]));
@@ -65,6 +73,14 @@
     concurrencyLimitInput: document.getElementById("concurrencyLimitInput"),
     executeScriptBtn: document.getElementById("executeScriptBtn"),
     executionPlanSummary: document.getElementById("executionPlanSummary"),
+    approvalWorkflowSummary: document.getElementById("approvalWorkflowSummary"),
+    approvalWorkflowBadge: document.getElementById("approvalWorkflowBadge"),
+    approvalWorkflowDetails: document.getElementById("approvalWorkflowDetails"),
+    approvalReviewerSearch: document.getElementById("approvalReviewerSearch"),
+    approvalReviewerResults: document.getElementById("approvalReviewerResults"),
+    approvalReviewerSelected: document.getElementById("approvalReviewerSelected"),
+    approvalMessage: document.getElementById("approvalMessage"),
+    approvalMessageHelp: document.getElementById("approvalMessageHelp"),
     executionSummary: document.getElementById("executionSummary"),
     executionResultBadge: document.getElementById("executionResultBadge"),
     outputDeviceFilter: document.getElementById("outputDeviceFilter"),
@@ -94,10 +110,13 @@
     lastExecutionStdout: "",
     lastExecutionStderr: "",
     resultKind: "idle",
+    pendingApproval: null,
     isTesting: false,
     isExecuting: false,
     concurrencyMode: "all-at-once",
     concurrencyLimit: 3,
+    approvalReviewer: null,
+    approvalReviewerQuery: "",
   };
 
   const escapeHtml = (value) =>
@@ -180,6 +199,9 @@
   const formatStatusBadge = (kind) => {
     if (kind === "success") {
       return { className: "badge text-bg-success", label: "Completed" };
+    }
+    if (kind === "approval_pending") {
+      return { className: "badge text-bg-warning", label: "Approval pending" };
     }
     if (kind === "failed") {
       return { className: "badge text-bg-danger", label: "Failed" };
@@ -301,6 +323,177 @@
       text = text ? `${text}\n${stderrLines.join("\n")}` : stderrLines.join("\n");
     }
     return text;
+  };
+
+  const readApprovalQueue = () => {
+    if (!approvalQueueStorageKey || !window.localStorage) {
+      return [];
+    }
+    try {
+      const raw = window.localStorage.getItem(approvalQueueStorageKey);
+      const parsed = JSON.parse(raw || "[]");
+      return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === "object") : [];
+    } catch (_error) {
+      return [];
+    }
+  };
+
+  const writeApprovalQueue = (items) => {
+    if (!approvalQueueStorageKey || !window.localStorage) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(approvalQueueStorageKey, JSON.stringify(items));
+    } catch (_error) {
+      return;
+    }
+  };
+
+  const upsertApprovalQueueItem = (item) => {
+    const executionRowId = Number.parseInt(String(item?.execution_row_id || ""), 10);
+    const executionId = String(item?.execution_id || "").trim();
+    if (!executionRowId && !executionId) {
+      return;
+    }
+    const queue = readApprovalQueue();
+    const nextQueue = queue.filter((entry) => {
+      const entryRowId = Number.parseInt(String(entry?.execution_row_id || ""), 10);
+      const entryExecutionId = String(entry?.execution_id || "").trim();
+      if (executionRowId && entryRowId && executionRowId === entryRowId) {
+        return false;
+      }
+      if (executionId && entryExecutionId && executionId === entryExecutionId) {
+        return false;
+      }
+      return true;
+    });
+    nextQueue.unshift({
+      ...item,
+      execution_row_id: executionRowId || null,
+      execution_id: executionId || null,
+      updated_at: new Date().toISOString(),
+    });
+    writeApprovalQueue(nextQueue);
+  };
+
+  const removeApprovalQueueItem = (executionRowId, executionId = "") => {
+    const queue = readApprovalQueue();
+    const nextQueue = queue.filter((entry) => {
+      const entryRowId = Number.parseInt(String(entry?.execution_row_id || ""), 10);
+      const entryExecutionId = String(entry?.execution_id || "").trim();
+      if (executionRowId && entryRowId && executionRowId === entryRowId) {
+        return false;
+      }
+      if (executionId && entryExecutionId && executionId === entryExecutionId) {
+        return false;
+      }
+      return true;
+    });
+    writeApprovalQueue(nextQueue);
+    return nextQueue;
+  };
+
+  const getExecutionMode = () =>
+    String(runtimeState?.execution_mode || "dry-run").trim().toLowerCase() || "dry-run";
+
+  const isProductionMode = () => getExecutionMode() === "production";
+
+  const requiresApprovalForCurrentRun = () => Boolean(
+    scriptExecutionEnabled && isProductionMode() && !currentUserIsAdmin,
+  );
+
+  const getApprovalDecisionEndpoint = (executionRowId) =>
+    approvalDecisionEndpointTemplate.replace(
+      /\/0\/approval_decision$/,
+      `/${String(Number(executionRowId) || 0)}/approval_decision`,
+    );
+
+  const setApprovalReviewer = (reviewer) => {
+    state.approvalReviewer = reviewer && typeof reviewer === "object" ? reviewer : null;
+    if (elements.approvalReviewerSelected) {
+      if (state.approvalReviewer) {
+        elements.approvalReviewerSelected.textContent = `Selected reviewer: ${String(state.approvalReviewer.display_name || state.approvalReviewer.username || "Admin")}`;
+      } else {
+        elements.approvalReviewerSelected.textContent = "No reviewer selected.";
+      }
+    }
+  };
+
+  const renderApprovalReviewerResults = (reviewers) => {
+    if (!elements.approvalReviewerResults) {
+      return;
+    }
+    elements.approvalReviewerResults.innerHTML = "";
+    if (!reviewers.length) {
+      elements.approvalReviewerResults.classList.add("d-none");
+      return;
+    }
+    reviewers.forEach((reviewer) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "list-group-item list-group-item-action";
+      button.textContent = `${String(reviewer.display_name || reviewer.username || "Admin")} (${String(reviewer.username || "unknown")})`;
+      button.addEventListener("click", () => {
+        setApprovalReviewer(reviewer);
+        if (elements.approvalReviewerSearch) {
+          elements.approvalReviewerSearch.value = String(reviewer.display_name || reviewer.username || "");
+        }
+        elements.approvalReviewerResults?.classList.add("d-none");
+      });
+      elements.approvalReviewerResults.appendChild(button);
+    });
+    elements.approvalReviewerResults.classList.remove("d-none");
+  };
+
+  const fetchApprovers = async (query = "") => {
+    if (!approversEndpoint) {
+      return [];
+    }
+    const response = await fetch(`${approversEndpoint}?q=${encodeURIComponent(String(query || ""))}`, {
+      headers: { Accept: "application/json" },
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || "Unable to load approvers.");
+    }
+    return Array.isArray(data.approvers) ? data.approvers : [];
+  };
+
+  const getApprovalMessage = () => String(elements.approvalMessage?.value || "").trim();
+
+  const buildExecutionApprovalPayload = (executionId) => ({
+    approval_requested: requiresApprovalForCurrentRun(),
+    reviewer_id: state.approvalReviewer ? Number(state.approvalReviewer.id) : null,
+    approval_reviewer_id: state.approvalReviewer ? Number(state.approvalReviewer.id) : null,
+    approval_reviewer_username: state.approvalReviewer ? String(state.approvalReviewer.username || "") : "",
+    approval_message: getApprovalMessage(),
+    approval_mode: requiresApprovalForCurrentRun() ? "request" : "none",
+    execution_id: executionId,
+  });
+
+  const renderApprovalWorkflow = () => {
+    const approvalRequired = requiresApprovalForCurrentRun();
+    if (elements.approvalWorkflowBadge) {
+      elements.approvalWorkflowBadge.className = `badge ${approvalRequired ? "text-bg-warning" : "text-bg-secondary"}`;
+      elements.approvalWorkflowBadge.textContent = approvalRequired ? "Approval required" : "Not required";
+    }
+    if (elements.approvalWorkflowSummary) {
+      elements.approvalWorkflowSummary.textContent = approvalRequired
+        ? "Production runs from non-admin users require approval before they can proceed."
+        : "Approval is optional for this run.";
+    }
+    if (elements.approvalWorkflowDetails) {
+      elements.approvalWorkflowDetails.textContent = approvalRequired
+        ? "Select an admin reviewer if you want to route the request directly, then add any context you want attached to the approval."
+        : "Approval fields remain available for documentation, but this run can be executed directly.";
+    }
+    const approvalInputsDisabled = !scriptExecutionEnabled || state.isExecuting;
+    if (elements.approvalReviewerSearch) {
+      elements.approvalReviewerSearch.disabled = approvalInputsDisabled;
+    }
+    if (elements.approvalMessage) {
+      elements.approvalMessage.disabled = approvalInputsDisabled;
+    }
   };
 
   const getGlobalCredentialValues = () => ({
@@ -539,6 +732,9 @@
     if (state.currentExecutionId) {
       summaryParts.push(`Execution: ${state.currentExecutionId}`);
     }
+    if (requiresApprovalForCurrentRun()) {
+      summaryParts.push("Approval required");
+    }
     if (selectedScript && !isScriptExecutable(selectedScript)) {
       summaryParts.push("Script not executable");
     }
@@ -716,6 +912,9 @@
     if (normalized === "queued") {
       return { className: "badge text-bg-secondary", label: "Queued" };
     }
+    if (normalized === "approval_pending") {
+      return { className: "badge text-bg-warning", label: "Approval pending" };
+    }
     return { className: "badge text-bg-secondary", label: "Pending" };
   };
 
@@ -845,6 +1044,7 @@
   const renderExecutionPlan = () => {
     const selectedScript = getSelectedScript();
     const selectedDevices = getSelectedDevices();
+    const approvalRequired = requiresApprovalForCurrentRun();
     const concurrencyLabel = state.concurrencyMode === "one-at-a-time"
       ? "one at a time"
       : state.concurrencyMode === "x-at-a-time"
@@ -856,11 +1056,19 @@
       elements.executionPlanSummary.textContent = `${selectedScript.name} is visible for review, but it cannot be executed until it is enabled and approved.`;
     } else if (!selectedDevices.length) {
       elements.executionPlanSummary.textContent = `Script ${selectedScript.name} is ready. Select one or more devices in Stage 2.`;
+    } else if (approvalRequired) {
+      elements.executionPlanSummary.textContent = `${selectedScript.name} is ready, but this production run requires approval before execution can continue.`;
     } else {
       elements.executionPlanSummary.textContent = `${selectedScript.name} will run against ${selectedDevices.length} device(s), scheduled ${concurrencyLabel}.`;
     }
     elements.executeScriptBtn.disabled = !scriptExecutionEnabled || state.isExecuting || !selectedScript || !isScriptExecutable(selectedScript) || !selectedDevices.length;
-    elements.executeScriptBtn.textContent = state.isExecuting ? "Executing..." : "Execute script";
+    elements.executeScriptBtn.textContent = state.isExecuting
+      ? (approvalRequired ? "Submitting..." : "Executing...")
+      : approvalRequired
+      ? "Request approval"
+      : "Execute script";
+    elements.executeScriptBtn.className = `btn ${approvalRequired ? "btn-warning" : "btn-primary"}`;
+    renderApprovalWorkflow();
   };
 
   const updateRuntimeStatusBar = (statePayload) => {
@@ -905,6 +1113,14 @@
       elements.executionProgressBar.className = "progress-bar progress-bar-striped progress-bar-animated bg-primary";
       elements.executionProgressBar.style.width = `${Math.max(percent, totalCount ? 8 : 0)}%`;
       elements.executionProgressBar.setAttribute("aria-valuenow", String(Math.max(percent, totalCount ? 8 : 0)));
+    } else if (executionState === "approval_pending" || state.resultKind === "approval_pending") {
+      elements.executionStateText.textContent = `Approval pending${executionLabel}`;
+      elements.executionStateDetail.textContent = state.pendingApproval?.reviewer_name
+        ? `Waiting for ${state.pendingApproval.reviewer_name} to approve the request.`
+        : "Waiting for an administrator to approve the request.";
+      elements.executionProgressBar.className = "progress-bar bg-warning";
+      elements.executionProgressBar.style.width = "100%";
+      elements.executionProgressBar.setAttribute("aria-valuenow", "100");
     } else if (executionState === "completed" || state.resultKind === "success") {
       elements.executionStateText.textContent = `Completed${executionLabel}`;
       elements.executionStateDetail.textContent = totalCount ? `${completedCount} succeeded, ${failedCount} failed.` : `Script: ${statePayload?.execution_script_name || "unknown"}`;
@@ -919,12 +1135,16 @@
       elements.executionProgressBar.setAttribute("aria-valuenow", totalCount ? "100" : "0");
     } else {
       elements.executionStateText.textContent = "Idle";
-      elements.executionStateDetail.textContent = "No active execution.";
+      elements.executionStateDetail.textContent = requiresApprovalForCurrentRun()
+        ? "No active execution. Approval will be required for production runs."
+        : "No active execution.";
       elements.executionProgressBar.className = "progress-bar";
       elements.executionProgressBar.style.width = "0%";
       elements.executionProgressBar.setAttribute("aria-valuenow", "0");
     }
     elements.runtimeUpdatedAt.textContent = `Updated: ${statePayload?.updated_at || "-"}`;
+    renderApprovalWorkflow();
+    renderExecutionPlan();
   };
 
   const refreshRuntimeStatus = async (refresh = false) => {
@@ -940,6 +1160,7 @@
 
   const resetExecutionState = (executionId) => {
     state.currentExecutionId = executionId;
+    state.pendingApproval = null;
     state.currentExecutionText = {
       all: "",
       byDevice: new Map(),
@@ -987,6 +1208,36 @@
         .filter((text) => String(text || "").trim())
         .join("\n\n");
     }
+  };
+
+  const setApprovalPendingState = (payload) => {
+    state.resultKind = "approval_pending";
+    state.pendingApproval = payload && typeof payload === "object" ? payload : null;
+    getSelectedDevices().forEach((device) => {
+      state.executionStatuses.set(Number(device.id), {
+        status: "approval_pending",
+        message: "Waiting for approval.",
+        updatedAt: new Date().toISOString(),
+      });
+    });
+    const badge = formatStatusBadge("approval_pending");
+    elements.executionResultBadge.className = badge.className;
+    elements.executionResultBadge.textContent = badge.label;
+    const executionId = String(payload?.execution_id || state.currentExecutionId || "").trim();
+    const summary = payload?.reviewer_name
+      ? `Approval request ${executionId ? `(${executionId}) ` : ""}submitted to ${payload.reviewer_name}.`
+      : `Approval request ${executionId ? `(${executionId}) ` : ""}submitted and is awaiting review.`;
+    elements.executionSummary.textContent = summary;
+    state.currentExecutionText.all = summary;
+    if (payload?.execution_row_id) {
+      upsertApprovalQueueItem({
+        ...payload,
+        queued_at: payload.queued_at || new Date().toISOString(),
+      });
+    }
+    renderExecutionTerminal();
+    renderProgressTable();
+    renderApprovalWorkflow();
   };
 
   const applyCredentialTestResults = (summary) => {
@@ -1061,6 +1312,7 @@
     clearAlert();
     const selectedScript = getSelectedScript();
     const selectedDevices = getSelectedDevices();
+    const approvalRequired = requiresApprovalForCurrentRun();
     if (!selectedScript) {
       showAlert("Select a script before executing.", "warning");
       goToStage(1);
@@ -1077,13 +1329,16 @@
       return;
     }
     const payload = buildExecutionPayload(generateExecutionId());
+    Object.assign(payload, buildExecutionApprovalPayload(String(payload.execution_id || "")));
     if (!Number.isInteger(payload.ssh_port) || payload.ssh_port < 1 || payload.ssh_port > 65535) {
       showAlert("SSH port must be between 1 and 65535.", "danger");
       return;
     }
     state.isExecuting = true;
     resetExecutionState(String(payload.execution_id || ""));
-    setExecutionResultState("running", `Running ${selectedScript.name} against ${selectedDevices.length} device(s)...`);
+    setExecutionResultState("running", approvalRequired
+      ? `Submitting approval request for ${selectedScript.name} against ${selectedDevices.length} device(s)...`
+      : `Running ${selectedScript.name} against ${selectedDevices.length} device(s)...`);
     updateRuntimeStatusBar(runtimeState);
     renderProgressTable();
     renderExecutionPlan();
@@ -1100,6 +1355,25 @@
       const data = await response.json();
       state.lastExecutionStdout = String(data.stdout || "");
       state.lastExecutionStderr = String(data.stderr || "");
+      if (data.approval_pending) {
+        const approvalPayload = {
+          execution_row_id: Number.parseInt(String(data.execution_row_id || ""), 10) || null,
+          execution_id: String(data.execution_id || payload.execution_id || "").trim() || null,
+          script_id: Number(selectedScript.id),
+          script_name: String(selectedScript.name || ""),
+          reviewer_id: state.approvalReviewer ? Number(state.approvalReviewer.id) : null,
+          reviewer_name: state.approvalReviewer ? String(state.approvalReviewer.display_name || state.approvalReviewer.username || "") : "",
+          approval_message: getApprovalMessage(),
+          approval_required: true,
+          requested_at: new Date().toISOString(),
+          target_count: selectedDevices.length,
+          target_names: selectedDevices.map((device) => String(device.hostname || device.ip_address || device.id)),
+        };
+        setApprovalPendingState(approvalPayload);
+        setExecutionResultState("approval_pending", `Approval requested for ${selectedScript.name}.`);
+        showAlert("Approval request submitted. Check History for the pending request.", "info");
+        return;
+      }
       if (data.output_summary) {
         hydrateExecutionResults(data.output_summary);
       }
@@ -1118,6 +1392,9 @@
       showAlert(error instanceof Error ? error.message : "Execution failed.", "danger");
     } finally {
       state.isExecuting = false;
+      if (!state.pendingApproval) {
+        state.currentExecutionText.all = combineStdoutStderr(state.lastExecutionStdout, state.lastExecutionStderr);
+      }
       renderExecutionPlan();
       try {
         await refreshRuntimeStatus(false);
@@ -1171,6 +1448,8 @@
   renderOutputDeviceFilter();
   renderProgressTable();
   updateWorkflowSummary();
+  setApprovalReviewer(null);
+  renderApprovalWorkflow();
   setActiveStage(state.activeStage);
   updateRuntimeStatusBar(runtimeState || {});
   refreshRuntimeStatus(true).catch(() => null);
@@ -1385,6 +1664,38 @@
   elements.testCredentialsBtn?.addEventListener("click", testCredentials);
   elements.executeScriptBtn?.addEventListener("click", executeScript);
   elements.toggleModeBtn?.addEventListener("click", toggleExecutionMode);
+  let approvalReviewerSearchTimer = null;
+  elements.approvalReviewerSearch?.addEventListener("input", () => {
+    const query = String(elements.approvalReviewerSearch?.value || "").trim();
+    state.approvalReviewerQuery = query;
+    if (approvalReviewerSearchTimer) {
+      window.clearTimeout(approvalReviewerSearchTimer);
+    }
+    if (!query) {
+      elements.approvalReviewerResults?.classList.add("d-none");
+      elements.approvalReviewerResults && (elements.approvalReviewerResults.innerHTML = "");
+      return;
+    }
+    approvalReviewerSearchTimer = window.setTimeout(async () => {
+      try {
+        const reviewers = await fetchApprovers(query);
+        renderApprovalReviewerResults(reviewers);
+      } catch (error) {
+        elements.approvalReviewerResults?.classList.add("d-none");
+        showAlert(error instanceof Error ? error.message : "Unable to load approvers.", "danger");
+      }
+    }, 250);
+  });
+  elements.approvalMessage?.addEventListener("input", () => {
+    renderExecutionPlan();
+  });
+  elements.approvalReviewerResults?.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) {
+      return;
+    }
+    elements.approvalReviewerResults?.classList.add("d-none");
+  });
   elements.refreshRuntimeBtn?.addEventListener("click", async () => {
     try {
       await refreshRuntimeStatus(true);

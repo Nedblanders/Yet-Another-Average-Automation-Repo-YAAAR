@@ -60,6 +60,8 @@ from yaar.models import (
     IpamAddress,
     IpamNetwork,
     Site,
+    User,
+    UserNotification,
 )
 from yaar.ssh_host_keys import enroll_host_key, find_approved_host_key, set_host_key_status
 from yaar.socketio_broker import get_socketio_broker_health
@@ -1815,6 +1817,227 @@ def _persist_container_learned_host_keys(
     return persisted
 
 
+def _current_user_is_admin() -> bool:
+    return bool(
+        current_user.is_authenticated and getattr(current_user, "is_admin", False)
+    )
+
+
+def _production_execution_guardrail_errors() -> list[str]:
+    errors: list[str] = []
+    if not bool(current_app.config.get("SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL", True)):
+        errors.append("Approved SSH host keys must be required for production mode.")
+    if not bool(
+        current_app.config.get("SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL", True)
+    ):
+        errors.append("Execution approval workflow must be enabled for production mode.")
+    try:
+        output_retention_days = int(
+            current_app.config.get("SCRIPT_EXECUTION_OUTPUT_RETENTION_DAYS", 30) or 0
+        )
+    except (TypeError, ValueError):
+        output_retention_days = 0
+    if output_retention_days < 1:
+        errors.append(
+            "Execution-output retention must be set to at least 1 day for production mode."
+        )
+    return errors
+
+
+def _execution_requires_approval() -> bool:
+    return (
+        _current_sandbox_mode() == "production"
+        and bool(
+            current_app.config.get("SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL", True)
+        )
+        and not _current_user_is_admin()
+    )
+
+
+def _payload_uses_transient_execution_credentials(payload: dict[str, Any]) -> bool:
+    if str(payload.get("ssh_username") or "").strip():
+        return True
+    if payload.get("ssh_password") not in (None, ""):
+        return True
+    if bool(payload.get("save_ssh_credentials")):
+        return True
+    raw_device_credentials = payload.get("device_credentials")
+    if not isinstance(raw_device_credentials, list):
+        return False
+    for item in raw_device_credentials:
+        if not isinstance(item, dict):
+            continue
+        if bool(item.get("enabled")):
+            return True
+        if str(item.get("username") or "").strip():
+            return True
+        if item.get("password") not in (None, ""):
+            return True
+    return False
+
+
+def _selected_execution_reviewers(
+    reviewer_id_raw: object,
+    *,
+    requester_id: int | None,
+) -> tuple[list[User], User | None]:
+    reviewer: User | None = None
+    if reviewer_id_raw not in (None, ""):
+        try:
+            reviewer_id = int(reviewer_id_raw)
+        except (TypeError, ValueError):
+            raise ExecutionValidationError("reviewer_id must be an integer.") from None
+        reviewer = User.query.filter_by(id=reviewer_id, is_admin=True).first()
+        if reviewer is None:
+            raise ExecutionValidationError(
+                "Selected execution reviewer is not an administrator."
+            )
+        if requester_id is not None and reviewer.id == requester_id:
+            raise ExecutionValidationError(
+                "Select an administrator other than the requester."
+            )
+        return [reviewer], reviewer
+
+    reviewers = User.query.filter_by(is_admin=True).order_by(User.id.asc()).all()
+    filtered = [
+        user for user in reviewers if requester_id is None or int(user.id) != requester_id
+    ]
+    if not filtered:
+        raise ExecutionValidationError(
+            "No administrator is available to review this production execution request."
+        )
+    return filtered, None
+
+
+def _create_execution_notifications(
+    *,
+    recipient_ids: list[int],
+    script_id: int | None,
+    event_type: str,
+    payload: dict[str, object],
+) -> None:
+    seen: set[int] = set()
+    for recipient_id in recipient_ids:
+        if recipient_id in seen:
+            continue
+        seen.add(recipient_id)
+        db.session.add(
+            UserNotification(
+                user_id=recipient_id,
+                script_id=script_id,
+                event_type=event_type,
+                payload=payload,
+            )
+        )
+
+
+def _build_execution_plan(
+    *,
+    device_ids: list[int],
+    ssh_port: int,
+    concurrency_mode: str,
+    concurrency_limit: int,
+    wrapper_name: str,
+    commands: list[str],
+) -> dict[str, object]:
+    return {
+        "device_ids": [int(device_id) for device_id in device_ids],
+        "ssh_port": int(ssh_port),
+        "concurrency_mode": str(concurrency_mode or "all-at-once"),
+        "concurrency_limit": max(1, int(concurrency_limit or 1)),
+        "wrapper_name": str(wrapper_name or "cisco").strip().lower() or "cisco",
+        "commands": [str(command) for command in commands if str(command).strip()],
+    }
+
+
+def _create_pending_execution_request(
+    *,
+    execution_id: str,
+    script: Script,
+    requested_by_id: int | None,
+    requested_reviewer: User | None,
+    approval_request_message: str | None,
+    runtime: str,
+    target_metadata: list[dict[str, object]],
+    command_count: int,
+    execution_plan: dict[str, object],
+) -> ScriptExecution:
+    now = datetime.utcnow()
+    run = ScriptExecution(
+        execution_id=execution_id,
+        script_id=script.id,
+        script_version=script.version,
+        script_name=script.name,
+        requested_by_id=requested_by_id,
+        status="approval_pending",
+        target_count=len(target_metadata),
+        command_count=command_count,
+        runtime=runtime,
+        device_targets=target_metadata,
+        output_summary=None,
+        execution_plan=execution_plan,
+        stdout=None,
+        stderr=None,
+        exit_code=None,
+        duration_seconds=None,
+        approval_state="pending",
+        approval_requested_at=now,
+        approval_requested_reviewer_id=requested_reviewer.id if requested_reviewer else None,
+        approval_request_message=approval_request_message,
+        approval_decided_at=None,
+        approval_decided_by_id=None,
+        approval_decision_message=None,
+        started_at=None,
+        completed_at=None,
+        created_at=now,
+    )
+    db.session.add(run)
+    db.session.commit()
+    return run
+
+
+def _load_execution_plan(run: ScriptExecution) -> dict[str, object]:
+    if isinstance(run.execution_plan, dict):
+        return dict(run.execution_plan)
+    return {}
+
+
+def _resolve_execution_targets_from_plan(
+    run: ScriptExecution,
+    *,
+    require_host_key_approval: bool,
+) -> tuple[list[ExecutionTarget], list[dict[str, object]], str, int]:
+    plan = _load_execution_plan(run)
+    device_ids = _to_int_list(plan.get("device_ids"))
+    if not device_ids:
+        raise ExecutionValidationError(
+            "Execution request is missing device targets and cannot be approved."
+        )
+    plan_payload: dict[str, Any] = {
+        "device_ids": device_ids,
+        "ssh_port": plan.get("ssh_port", 22),
+    }
+    targets, target_metadata, _ = _resolve_execution_targets(
+        plan_payload,
+        require_host_key_approval=require_host_key_approval,
+        actor_id=run.requested_by_id,
+        allow_persist=False,
+    )
+    concurrency_mode = str(plan.get("concurrency_mode") or "all-at-once").strip().lower()
+    try:
+        concurrency_limit = int(plan.get("concurrency_limit") or len(targets) or 1)
+    except (TypeError, ValueError):
+        concurrency_limit = len(targets) or 1
+    if concurrency_mode == "one-at-a-time":
+        concurrency_limit = 1
+    elif concurrency_mode == "x-at-a-time":
+        concurrency_limit = max(1, min(concurrency_limit, len(targets) or 1))
+    else:
+        concurrency_mode = "all-at-once"
+        concurrency_limit = max(1, len(targets) or 1)
+    return targets, target_metadata, concurrency_mode, concurrency_limit
+
+
 def _set_script_launcher_state(
     *,
     runtime_connected: bool | None = None,
@@ -1922,8 +2145,10 @@ def _check_execution_runtime(timeout_seconds: int = 2) -> tuple[bool, str, str, 
 def _persist_script_execution(
     *,
     execution_id: str,
-    script: Script,
-    actor_id: int | None,
+    script_id: int | None,
+    script_name: str,
+    script_version: int | None,
+    requested_by_id: int | None,
     status: str,
     targets: list[dict[str, object]],
     command_count: int,
@@ -1935,27 +2160,33 @@ def _persist_script_execution(
     started_at: datetime,
     completed_at: datetime,
     output_summary: dict[str, object] | None = None,
+    existing_run: ScriptExecution | None = None,
 ) -> ScriptExecution:
     """Persist an execution record for history views."""
-    run = ScriptExecution(
+    run = existing_run or ScriptExecution(
         execution_id=execution_id,
-        script_id=script.id,
-        script_version=script.version,
-        script_name=script.name,
-        requested_by_id=actor_id,
-        status=status,
-        target_count=len(targets),
-        command_count=command_count,
-        runtime=runtime,
-        device_targets=targets,
-        output_summary=output_summary,
-        stdout=stdout,
-        stderr=stderr,
-        exit_code=exit_code,
-        duration_seconds=duration_seconds,
-        started_at=started_at,
-        completed_at=completed_at,
+        script_id=script_id,
+        script_version=script_version,
+        script_name=script_name,
+        requested_by_id=requested_by_id,
     )
+    run.execution_id = execution_id
+    run.script_id = script_id
+    run.script_version = script_version
+    run.script_name = script_name
+    run.requested_by_id = requested_by_id
+    run.status = status
+    run.target_count = len(targets)
+    run.command_count = command_count
+    run.runtime = runtime
+    run.device_targets = targets
+    run.output_summary = output_summary
+    run.stdout = stdout
+    run.stderr = stderr
+    run.exit_code = exit_code
+    run.duration_seconds = duration_seconds
+    run.started_at = started_at
+    run.completed_at = completed_at
     db.session.add(run)
     db.session.commit()
     return run
@@ -1977,6 +2208,245 @@ def _extract_execution_output_summary(stdout: str) -> dict[str, object] | None:
         if isinstance(parsed, dict):
             return parsed
     return None
+
+
+def _run_script_execution(
+    *,
+    execution_id: str,
+    script_id: int | None,
+    script_name: str,
+    script_version: int | None,
+    requested_by_id: int | None,
+    audit_actor_id: int | None,
+    commands: list[str],
+    wrapper_name: str,
+    targets: list[ExecutionTarget],
+    target_metadata: list[dict[str, object]],
+    concurrency_mode: str,
+    max_concurrency: int,
+    existing_run: ScriptExecution | None = None,
+    ) -> tuple[dict[str, object], int]:
+    _set_script_launcher_state(
+        execution_state="running",
+        execution_id=execution_id,
+        execution_script_name=script_name,
+    )
+    for target in targets:
+        _emit_script_execution_target_status(
+            execution_id=execution_id,
+            target=target,
+            status="queued",
+            message="Queued for execution.",
+        )
+    started_at = datetime.utcnow()
+    sandbox_request = SandboxExecutionRequest(
+        execution_id=execution_id,
+        script_name=script_name,
+        commands=commands,
+        targets=targets,
+        requested_by=requested_by_id,
+        wrapper_name=wrapper_name,
+        max_concurrency_override=max_concurrency,
+    )
+
+    def _stream_handler(
+        stream: str,
+        line: str,
+        target: ExecutionTarget | None,
+    ) -> None:
+        _emit_script_execution_output(
+            execution_id=execution_id,
+            stream=stream,
+            line=line,
+            target=target,
+        )
+
+    def _status_handler(
+        target: ExecutionTarget,
+        status: str,
+        message: str | None,
+    ) -> None:
+        _emit_script_execution_target_status(
+            execution_id=execution_id,
+            target=target,
+            status=status,
+            message=message,
+        )
+
+    try:
+        sandbox_result = launch_sandbox_execution(
+            sandbox_request,
+            current_app.config,
+            output_handler=_stream_handler,
+            status_handler=_status_handler,
+        )
+    except SandboxExecutionError as exc:
+        try:
+            configured_sandbox_runtime(
+                current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "docker")
+            )
+            persisted_runtime = effective_sandbox_runtime(wrapper_name=wrapper_name)
+        except SandboxExecutionError:
+            persisted_runtime = (
+                str(current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "docker") or "")
+                .strip()
+                .lower()
+                or "docker"
+            )
+        completed_at = datetime.utcnow()
+        _set_script_launcher_state(
+            execution_state="failed",
+            execution_id=execution_id,
+            execution_script_name=script_name,
+        )
+        for target in targets:
+            _emit_script_execution_target_status(
+                execution_id=execution_id,
+                target=target,
+                status="failed",
+                message=str(exc),
+            )
+        _persist_script_execution(
+            execution_id=execution_id,
+            script_id=script_id,
+            script_name=script_name,
+            script_version=script_version,
+            requested_by_id=requested_by_id,
+            status="failed",
+            targets=target_metadata,
+            command_count=len(commands),
+            runtime=persisted_runtime,
+            stdout="",
+            stderr=str(exc),
+            exit_code=None,
+            duration_seconds=0.0,
+            started_at=started_at,
+            completed_at=completed_at,
+            output_summary=None,
+            existing_run=existing_run,
+        )
+        record_audit_event(
+            actor_id=audit_actor_id,
+            event_type="execution_attempt_denied",
+            entity_type="script_execution",
+            details={
+                "reason": "sandbox_unavailable",
+                "message": str(exc),
+                "execution_id": execution_id,
+                "execution_row_id": existing_run.id if existing_run else None,
+                "target_count": len(targets),
+                "command_count": len(commands),
+                "wrapper_name": wrapper_name,
+                "endpoint": request.endpoint,
+                "method": request.method,
+                "path": request.path,
+            },
+            ip_address=get_client_ip(),
+        )
+        return {
+            "ok": False,
+            "error": str(exc),
+            "status": "failed",
+            "execution_id": execution_id,
+            "execution_row_id": existing_run.id if existing_run else None,
+            "approval_state": existing_run.approval_state if existing_run else "not_required",
+        }, 503
+
+    event_type = "execution_sandbox_started"
+    if sandbox_result.ok and not sandbox_result.started:
+        event_type = "execution_sandbox_prepared"
+    elif not sandbox_result.ok:
+        event_type = "execution_sandbox_failed"
+
+    completed_at = datetime.utcnow()
+    status = "completed" if sandbox_result.ok else "failed"
+    output_summary = _extract_execution_output_summary(sandbox_result.stdout)
+    summary_targets = (
+        output_summary.get("targets")
+        if isinstance(output_summary, dict)
+        and isinstance(output_summary.get("targets"), list)
+        else []
+    )
+    auto_approved_host_keys = _persist_container_learned_host_keys(
+        summary_targets,
+        actor_id=audit_actor_id,
+    )
+    _set_script_launcher_state(
+        execution_state="completed" if sandbox_result.ok else "failed",
+        execution_id=sandbox_result.execution_id,
+        execution_script_name=script_name,
+    )
+    _persist_script_execution(
+        execution_id=sandbox_result.execution_id,
+        script_id=script_id,
+        script_name=script_name,
+        script_version=script_version,
+        requested_by_id=requested_by_id,
+        status=status,
+        targets=target_metadata,
+        command_count=len(commands),
+        runtime=sandbox_result.runtime,
+        stdout=sandbox_result.stdout,
+        stderr=sandbox_result.stderr,
+        exit_code=sandbox_result.exit_code,
+        duration_seconds=sandbox_result.duration_seconds,
+        started_at=started_at,
+        completed_at=completed_at,
+        output_summary=output_summary,
+        existing_run=existing_run,
+    )
+    record_audit_event(
+        actor_id=audit_actor_id,
+        event_type=event_type,
+        entity_type="script_execution",
+        details={
+            "execution_id": sandbox_result.execution_id,
+            "execution_row_id": existing_run.id if existing_run else None,
+            "script_name": script_name,
+            "script_id": script_id,
+            "script_version": script_version,
+            "target_count": len(targets),
+            "command_count": len(commands),
+            "wrapper_name": wrapper_name,
+            "auto_approved_host_keys": auto_approved_host_keys,
+            "concurrency_mode": concurrency_mode,
+            "max_concurrency": max_concurrency,
+            "sandbox_runtime": sandbox_result.runtime,
+            "sandbox_started": sandbox_result.started,
+            "sandbox_exit_code": sandbox_result.exit_code,
+            "duration_seconds": round(sandbox_result.duration_seconds, 4),
+        },
+        ip_address=get_client_ip(),
+    )
+
+    status_code = 202 if sandbox_result.ok else 502
+    return (
+        {
+            "ok": sandbox_result.ok,
+            "status": status,
+            "execution_id": sandbox_result.execution_id,
+            "execution_row_id": existing_run.id if existing_run else None,
+            "script_id": script_id,
+            "script_name": script_name,
+            "script_version": script_version,
+            "sandbox_runtime": sandbox_result.runtime,
+            "wrapper_name": wrapper_name,
+            "execution_started": sandbox_result.started,
+            "command_count": len(commands),
+            "target_count": len(targets),
+            "targets": target_metadata,
+            "auto_approved_host_keys": auto_approved_host_keys,
+            "concurrency_mode": concurrency_mode,
+            "max_concurrency": max_concurrency,
+            "duration_seconds": round(sandbox_result.duration_seconds, 4),
+            "exit_code": sandbox_result.exit_code,
+            "stdout": sandbox_result.stdout,
+            "stderr": sandbox_result.stderr,
+            "output_summary": output_summary,
+            "approval_state": existing_run.approval_state if existing_run else "not_required",
+        },
+        status_code,
+    )
 
 
 @bp.route("/api/script_launcher/status", methods=["GET"])
@@ -2028,6 +2498,20 @@ def script_launcher_mode():
             ),
             400,
         )
+
+    if not dry_run:
+        readiness_errors = _production_execution_guardrail_errors()
+        if readiness_errors:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "Production mode is blocked until the required safeguards are enabled.",
+                        "requirements": readiness_errors,
+                    }
+                ),
+                400,
+            )
 
     current_app.config["SCRIPT_SANDBOX_DRY_RUN"] = dry_run
     mode = _current_sandbox_mode()
@@ -2228,16 +2712,65 @@ def script_launcher_execute():
     if not isinstance(payload, dict):
         payload = {}
     actor_id = current_user.id if current_user.is_authenticated else None
+    if _current_sandbox_mode() == "production":
+        readiness_errors = _production_execution_guardrail_errors()
+        if readiness_errors:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "Production mode is blocked until the required safeguards are enabled.",
+                        "requirements": readiness_errors,
+                    }
+                ),
+                400,
+            )
     require_host_key_approval = bool(
         current_app.config.get("SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL", True)
     )
+
+    requested_execution_id = str(payload.get("execution_id") or "").strip()
+    if (
+        requested_execution_id
+        and len(requested_execution_id) <= 64
+        and not ScriptExecution.query.filter_by(
+            execution_id=requested_execution_id
+        ).first()
+    ):
+        execution_id = requested_execution_id
+    else:
+        execution_id = new_execution_id()
+
+    approval_required = _execution_requires_approval()
+    if approval_required and actor_id is None:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Authentication is required to request production execution approval.",
+                }
+            ),
+            403,
+        )
     updated_credentials = 0
+    resolved_payload = payload
     try:
         script, commands, wrapper_name = _resolve_execution_commands(payload)
+        if approval_required and _payload_uses_transient_execution_credentials(payload):
+            raise ExecutionValidationError(
+                "Production approval requests must use stored device credentials only. "
+                "Clear per-run usernames/passwords before requesting approval."
+            )
+        if approval_required:
+            resolved_payload = {
+                "device_ids": payload.get("device_ids"),
+                "ssh_port": payload.get("ssh_port", 22),
+            }
         targets, target_metadata, updated_credentials = _resolve_execution_targets(
-            payload,
+            resolved_payload,
             require_host_key_approval=require_host_key_approval,
             actor_id=actor_id,
+            allow_persist=not approval_required,
         )
         concurrency_mode, max_concurrency = _resolve_requested_concurrency(
             payload,
@@ -2287,227 +2820,106 @@ def script_launcher_execute():
                     ),
                     "targets": missing_approvals,
                 }
-            ),
+                ),
             403,
         )
 
-    requested_execution_id = str(payload.get("execution_id") or "").strip()
-    if (
-        requested_execution_id
-        and len(requested_execution_id) <= 64
-        and not ScriptExecution.query.filter_by(
-            execution_id=requested_execution_id
-        ).first()
-    ):
-        execution_id = requested_execution_id
-    else:
-        execution_id = new_execution_id()
-    _set_script_launcher_state(
-        execution_state="running",
-        execution_id=execution_id,
-        execution_script_name=script.name,
-    )
-    for target in targets:
-        _emit_script_execution_target_status(
-            execution_id=execution_id,
-            target=target,
-            status="queued",
-            message="Queued for execution.",
+    if approval_required:
+        reviewer_id_raw = payload.get("reviewer_id")
+        if reviewer_id_raw in (None, ""):
+            reviewer_id_raw = payload.get("approval_reviewer_id")
+        reviewers, requested_reviewer = _selected_execution_reviewers(
+            reviewer_id_raw,
+            requester_id=actor_id,
         )
-    started_at = datetime.utcnow()
-    sandbox_request = SandboxExecutionRequest(
-        execution_id=execution_id,
-        script_name=script.name,
-        commands=commands,
-        targets=targets,
-        requested_by=actor_id,
-        wrapper_name=wrapper_name,
-        max_concurrency_override=max_concurrency,
-    )
-    def _stream_handler(
-        stream: str,
-        line: str,
-        target: ExecutionTarget | None,
-    ) -> None:
-        _emit_script_execution_output(
-            execution_id=execution_id,
-            stream=stream,
-            line=line,
-            target=target,
+        approval_request_message = str(payload.get("approval_message") or "").strip() or None
+        execution_plan = _build_execution_plan(
+            device_ids=_to_int_list(payload.get("device_ids")),
+            ssh_port=int(payload.get("ssh_port") or 22),
+            concurrency_mode=concurrency_mode,
+            concurrency_limit=max_concurrency,
+            wrapper_name=wrapper_name,
+            commands=commands,
         )
-
-    def _status_handler(
-        target: ExecutionTarget,
-        status: str,
-        message: str | None,
-    ) -> None:
-        _emit_script_execution_target_status(
-            execution_id=execution_id,
-            target=target,
-            status=status,
-            message=message,
-        )
-
-    try:
-        sandbox_result = launch_sandbox_execution(
-            sandbox_request,
-            current_app.config,
-            output_handler=_stream_handler,
-            status_handler=_status_handler,
-        )
-    except SandboxExecutionError as exc:
-        try:
-            configured_sandbox_runtime(
-                current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "docker")
-            )
-            persisted_runtime = effective_sandbox_runtime(wrapper_name=wrapper_name)
-        except SandboxExecutionError:
-            persisted_runtime = (
-                str(current_app.config.get("SCRIPT_SANDBOX_RUNTIME", "docker") or "")
-                .strip()
-                .lower()
-                or "docker"
-            )
-        completed_at = datetime.utcnow()
-        _set_script_launcher_state(
-            execution_state="failed",
-            execution_id=execution_id,
-            execution_script_name=script.name,
-        )
-        for target in targets:
-            _emit_script_execution_target_status(
-                execution_id=execution_id,
-                target=target,
-                status="failed",
-                message=str(exc),
-            )
-        _persist_script_execution(
+        run = _create_pending_execution_request(
             execution_id=execution_id,
             script=script,
-            actor_id=actor_id,
-            status="failed",
-            targets=target_metadata,
+            requested_by_id=actor_id,
+            requested_reviewer=requested_reviewer,
+            approval_request_message=approval_request_message,
+            runtime=effective_sandbox_runtime(wrapper_name=wrapper_name),
+            target_metadata=target_metadata,
             command_count=len(commands),
-            runtime=persisted_runtime,
-            stdout="",
-            stderr=str(exc),
-            exit_code=None,
-            duration_seconds=0.0,
-            started_at=started_at,
-            completed_at=completed_at,
-            output_summary=None,
+            execution_plan=execution_plan,
         )
-        record_audit_event(
-            actor_id=actor_id,
-            event_type="execution_attempt_denied",
-            entity_type="script_execution",
-            details={
-                "reason": "sandbox_unavailable",
-                "message": str(exc),
-                "execution_id": execution_id,
-                "target_count": len(targets),
-                "command_count": len(commands),
-                "wrapper_name": wrapper_name,
-                "endpoint": request.endpoint,
-                "method": request.method,
-                "path": request.path,
-            },
-            ip_address=get_client_ip(),
-        )
-        return jsonify({"ok": False, "error": str(exc)}), 503
-
-    event_type = "execution_sandbox_started"
-    if sandbox_result.ok and not sandbox_result.started:
-        event_type = "execution_sandbox_prepared"
-    elif not sandbox_result.ok:
-        event_type = "execution_sandbox_failed"
-
-    completed_at = datetime.utcnow()
-    status = "completed" if sandbox_result.ok else "failed"
-    output_summary = _extract_execution_output_summary(sandbox_result.stdout)
-    summary_targets = (
-        output_summary.get("targets")
-        if isinstance(output_summary, dict)
-        and isinstance(output_summary.get("targets"), list)
-        else []
-    )
-    auto_approved_host_keys = _persist_container_learned_host_keys(
-        summary_targets,
-        actor_id=actor_id,
-    )
-    _set_script_launcher_state(
-        execution_state="completed" if sandbox_result.ok else "failed",
-        execution_id=sandbox_result.execution_id,
-        execution_script_name=script.name,
-    )
-    _persist_script_execution(
-        execution_id=sandbox_result.execution_id,
-        script=script,
-        actor_id=actor_id,
-        status=status,
-        targets=target_metadata,
-        command_count=len(commands),
-        runtime=sandbox_result.runtime,
-        stdout=sandbox_result.stdout,
-        stderr=sandbox_result.stderr,
-        exit_code=sandbox_result.exit_code,
-        duration_seconds=sandbox_result.duration_seconds,
-        started_at=started_at,
-        completed_at=completed_at,
-        output_summary=output_summary,
-    )
-    record_audit_event(
-        actor_id=actor_id,
-        event_type=event_type,
-        entity_type="script_execution",
-        details={
-            "execution_id": sandbox_result.execution_id,
-            "script_name": script.name,
-            "script_id": script.id,
-            "script_version": script.version,
-            "target_count": len(targets),
-            "command_count": len(commands),
-            "wrapper_name": wrapper_name,
-            "updated_credentials": updated_credentials,
-            "auto_approved_host_keys": auto_approved_host_keys,
-            "concurrency_mode": concurrency_mode,
-            "max_concurrency": max_concurrency,
-            "sandbox_runtime": sandbox_result.runtime,
-            "sandbox_started": sandbox_result.started,
-            "sandbox_exit_code": sandbox_result.exit_code,
-            "duration_seconds": round(sandbox_result.duration_seconds, 4),
-        },
-        ip_address=get_client_ip(),
-    )
-
-    status_code = 202 if sandbox_result.ok else 502
-    return (
-        jsonify(
-            {
-                "ok": sandbox_result.ok,
-                "execution_id": sandbox_result.execution_id,
+        _create_execution_notifications(
+            recipient_ids=[int(user.id) for user in reviewers if user.id is not None],
+            script_id=script.id,
+            event_type="execution_approval_request",
+            payload={
+                "execution_row_id": run.id,
+                "execution_id": run.execution_id,
                 "script_id": script.id,
                 "script_name": script.name,
                 "script_version": script.version,
-                "sandbox_runtime": sandbox_result.runtime,
-                "wrapper_name": wrapper_name,
-                "execution_started": sandbox_result.started,
+                "requester": current_user.username if current_user.is_authenticated else None,
+                "requester_id": actor_id,
+                "review_message": approval_request_message,
+                "target_count": len(target_metadata),
+            },
+        )
+        db.session.commit()
+        record_audit_event(
+            actor_id=actor_id,
+            event_type="execution_approval_requested",
+            entity_type="script_execution",
+            entity_id=run.id,
+            details={
+                "execution_id": run.execution_id,
+                "script_id": script.id,
+                "script_version": script.version,
+                "target_count": len(target_metadata),
                 "command_count": len(commands),
-                "target_count": len(targets),
-                "targets": target_metadata,
-                "updated_credentials": updated_credentials,
-                "auto_approved_host_keys": auto_approved_host_keys,
-                "concurrency_mode": concurrency_mode,
-                "max_concurrency": max_concurrency,
-                "duration_seconds": round(sandbox_result.duration_seconds, 4),
-                "exit_code": sandbox_result.exit_code,
-                "stdout": sandbox_result.stdout,
-                "stderr": sandbox_result.stderr,
-                "output_summary": output_summary,
-            }
-        ),
-        status_code,
+                "reviewer_id": requested_reviewer.id if requested_reviewer else None,
+            },
+            ip_address=get_client_ip(),
+        )
+        return (
+            jsonify(
+                {
+                    "ok": True,
+                    "approval_pending": True,
+                    "execution_row_id": run.id,
+                    "execution_id": run.execution_id,
+                    "script_id": script.id,
+                    "script_name": script.name,
+                    "script_version": script.version,
+                    "status": run.status,
+                    "approval_state": run.approval_state,
+                    "target_count": len(target_metadata),
+                    "command_count": len(commands),
+                    "targets": target_metadata,
+                }
+            ),
+            202,
+        )
+
+    response_payload, status_code = _run_script_execution(
+        execution_id=execution_id,
+        script_id=script.id,
+        script_name=script.name,
+        script_version=script.version,
+        requested_by_id=actor_id,
+        audit_actor_id=actor_id,
+        commands=commands,
+        wrapper_name=wrapper_name,
+        targets=targets,
+        target_metadata=target_metadata,
+        concurrency_mode=concurrency_mode,
+        max_concurrency=max_concurrency,
     )
+    response_payload["updated_credentials"] = updated_credentials
+    return jsonify(response_payload), status_code
 
 
 def _normalize_config_backup_scope(raw_scope: object) -> str:
@@ -3789,6 +4201,19 @@ def history():
                 "device_targets": run.device_targets or [],
                 "output_summary": output_summary,
                 "is_archived": is_archived,
+                "approval_state": run.approval_state,
+                "approval_requested_at": run.approval_requested_at,
+                "approval_requested_reviewer": (
+                    run.approval_requested_reviewer.username
+                    if run.approval_requested_reviewer
+                    else None
+                ),
+                "approval_request_message": run.approval_request_message,
+                "approval_decided_at": run.approval_decided_at,
+                "approval_decided_by": (
+                    run.approval_decided_by.username if run.approval_decided_by else None
+                ),
+                "approval_decision_message": run.approval_decision_message,
             }
         )
     return render_template(
@@ -3844,3 +4269,174 @@ def archive_history_execution(execution_row_id: int):
     )
 
 
+@bp.route("/api/history/<int:execution_row_id>/approval_decision", methods=["POST"])
+def history_execution_approval_decision(execution_row_id: int):
+    denial_response = require_admin(response_mode="json")
+    if denial_response:
+        return denial_response
+
+    run = ScriptExecution.query.get(execution_row_id)
+    if not run:
+        return jsonify({"ok": False, "error": "Execution record not found."}), 404
+    if str(run.approval_state or "").strip().lower() != "pending":
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Only pending execution requests can be approved or rejected.",
+                }
+            ),
+            400,
+        )
+
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in {"approve", "reject"}:
+        return (
+            jsonify(
+                {"ok": False, "error": "action must be 'approve' or 'reject'."}
+            ),
+            400,
+        )
+    decision_message = str(payload.get("message") or "").strip() or None
+    actor_id = current_user.id if current_user.is_authenticated else None
+    now = datetime.utcnow()
+
+    if action == "reject":
+        run.approval_state = "rejected"
+        run.status = "rejected"
+        run.approval_decided_at = now
+        run.approval_decided_by_id = actor_id
+        run.approval_decision_message = decision_message
+        db.session.add(run)
+        if run.requested_by_id and run.requested_by_id != actor_id:
+            _create_execution_notifications(
+                recipient_ids=[int(run.requested_by_id)],
+                script_id=run.script_id,
+                event_type="execution_approval_decision",
+                payload={
+                    "execution_row_id": run.id,
+                    "execution_id": run.execution_id,
+                    "script_id": run.script_id,
+                    "script_name": run.script_name,
+                    "decision": "rejected",
+                    "reviewer": current_user.username if current_user.is_authenticated else None,
+                    "message": decision_message,
+                },
+            )
+        db.session.commit()
+        record_audit_event(
+            actor_id=actor_id,
+            event_type="execution_approval_decision",
+            entity_type="script_execution",
+            entity_id=run.id,
+            details={
+                "execution_id": run.execution_id,
+                "decision": "rejected",
+            },
+            ip_address=get_client_ip(),
+        )
+        return jsonify(
+            {
+                "ok": True,
+                "execution_row_id": run.id,
+                "execution_id": run.execution_id,
+                "status": run.status,
+                "approval_state": run.approval_state,
+            }
+        )
+
+    plan = _load_execution_plan(run)
+    commands = normalize_commands(plan.get("commands") or "")
+    if not commands:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Execution request does not contain a command snapshot.",
+                }
+            ),
+            400,
+        )
+    wrapper_name = str(plan.get("wrapper_name") or "cisco").strip().lower() or "cisco"
+    require_host_key_approval = bool(
+        current_app.config.get("SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL", True)
+    )
+    try:
+        targets, target_metadata, concurrency_mode, max_concurrency = (
+            _resolve_execution_targets_from_plan(
+                run,
+                require_host_key_approval=require_host_key_approval,
+            )
+        )
+    except ExecutionValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    missing_approvals = _find_unapproved_targets(
+        targets,
+        require_approval=require_host_key_approval,
+    )
+    if missing_approvals:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": (
+                        "Execution blocked. Approve SSH host keys for all targets "
+                        "before approving this request."
+                    ),
+                    "targets": missing_approvals,
+                }
+            ),
+            403,
+        )
+
+    run.approval_state = "approved"
+    run.status = "approved"
+    run.approval_decided_at = now
+    run.approval_decided_by_id = actor_id
+    run.approval_decision_message = decision_message
+    db.session.add(run)
+    if run.requested_by_id and run.requested_by_id != actor_id:
+        _create_execution_notifications(
+            recipient_ids=[int(run.requested_by_id)],
+            script_id=run.script_id,
+            event_type="execution_approval_decision",
+            payload={
+                "execution_row_id": run.id,
+                "execution_id": run.execution_id,
+                "script_id": run.script_id,
+                "script_name": run.script_name,
+                "decision": "approved",
+                "reviewer": current_user.username if current_user.is_authenticated else None,
+                "message": decision_message,
+            },
+        )
+    db.session.commit()
+    record_audit_event(
+        actor_id=actor_id,
+        event_type="execution_approval_decision",
+        entity_type="script_execution",
+        entity_id=run.id,
+        details={
+            "execution_id": run.execution_id,
+            "decision": "approved",
+        },
+        ip_address=get_client_ip(),
+    )
+    response_payload, status_code = _run_script_execution(
+        execution_id=run.execution_id,
+        script_id=run.script_id,
+        script_name=run.script_name,
+        script_version=run.script_version,
+        requested_by_id=run.requested_by_id,
+        audit_actor_id=actor_id,
+        commands=commands,
+        wrapper_name=wrapper_name,
+        targets=targets,
+        target_metadata=target_metadata,
+        concurrency_mode=concurrency_mode,
+        max_concurrency=max_concurrency,
+        existing_run=run,
+    )
+    return jsonify(response_payload), status_code

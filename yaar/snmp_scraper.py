@@ -34,6 +34,7 @@ from yaar.models import (
     DeviceSnmpWalk,
     IpamNetwork,
     AuditEvent,
+    ScriptExecution,
     PollJob,
     PollJobRun,
     PollerCommand,
@@ -1682,6 +1683,126 @@ def _archive_due_audit_events(
     return result
 
 
+def _serialize_script_execution_for_archive(run: ScriptExecution) -> dict[str, object]:
+    return {
+        "id": int(run.id),
+        "execution_id": str(run.execution_id),
+        "script_id": int(run.script_id) if run.script_id is not None else None,
+        "script_version": int(run.script_version) if run.script_version is not None else None,
+        "script_name": str(run.script_name),
+        "requested_by_id": int(run.requested_by_id)
+        if run.requested_by_id is not None
+        else None,
+        "status": str(run.status),
+        "approval_state": str(run.approval_state or "not_required"),
+        "target_count": int(run.target_count or 0),
+        "command_count": int(run.command_count or 0),
+        "runtime": str(run.runtime) if run.runtime else None,
+        "device_targets": run.device_targets or None,
+        "output_summary": run.output_summary or None,
+        "stdout": run.stdout,
+        "stderr": run.stderr,
+        "exit_code": int(run.exit_code) if run.exit_code is not None else None,
+        "duration_seconds": float(run.duration_seconds)
+        if run.duration_seconds is not None
+        else None,
+        "approval_requested_at": run.approval_requested_at.isoformat()
+        if run.approval_requested_at
+        else None,
+        "approval_decided_at": run.approval_decided_at.isoformat()
+        if run.approval_decided_at
+        else None,
+        "created_at": run.created_at.isoformat() if run.created_at else None,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+    }
+
+
+def _archive_due_script_execution_outputs(
+    app,
+    *,
+    now: datetime | None = None,
+    batch_size: int = 200,
+) -> dict[str, object]:
+    archive_now = now or datetime.utcnow()
+    retention_days = max(
+        1,
+        int(app.config.get("SCRIPT_EXECUTION_OUTPUT_RETENTION_DAYS", 30) or 30),
+    )
+    archive_path = str(
+        app.config.get("SCRIPT_EXECUTION_ARCHIVE_PATH", "instance/script_execution_archive")
+    ).strip() or "instance/script_execution_archive"
+    cutoff = archive_now - timedelta(days=retention_days)
+    active_status_filter = func.lower(func.coalesce(ScriptExecution.status, "")).notin_(
+        ["archive", "archived"]
+    )
+    due_query = ScriptExecution.query.filter(
+        active_status_filter,
+        ScriptExecution.created_at < cutoff,
+        or_(
+            ScriptExecution.stdout.isnot(None),
+            ScriptExecution.stderr.isnot(None),
+            ScriptExecution.output_summary.isnot(None),
+        ),
+    )
+    due_for_archive = int(due_query.count())
+    result: dict[str, object] = {
+        "ok": True,
+        "retention_days": retention_days,
+        "archive_path": archive_path,
+        "due_for_archive": due_for_archive,
+        "archived_runs": 0,
+        "archive_file": None,
+    }
+    if due_for_archive <= 0:
+        return result
+
+    archive_dir = _resolve_archive_path(app, archive_path)
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_file = archive_dir / f"script-executions-{archive_now.strftime('%Y%m%d')}.jsonl"
+    result["archive_file"] = str(archive_file)
+
+    while True:
+        rows = (
+            ScriptExecution.query.filter(
+                active_status_filter,
+                ScriptExecution.created_at < cutoff,
+                or_(
+                    ScriptExecution.stdout.isnot(None),
+                    ScriptExecution.stderr.isnot(None),
+                    ScriptExecution.output_summary.isnot(None),
+                ),
+            )
+            .order_by(ScriptExecution.created_at.asc(), ScriptExecution.id.asc())
+            .limit(max(1, int(batch_size)))
+            .all()
+        )
+        if not rows:
+            break
+        with archive_file.open("a", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(
+                    json.dumps(
+                        _serialize_script_execution_for_archive(row),
+                        sort_keys=True,
+                    )
+                )
+                handle.write("\n")
+                row.stdout = None
+                row.stderr = None
+                row.output_summary = None
+                if str(row.status or "").strip().lower() not in {"archive", "archived"}:
+                    row.status = "archived"
+                db.session.add(row)
+            handle.flush()
+        if not _commit_with_retry(app, "script execution output archive retention"):
+            result["ok"] = False
+            break
+        result["archived_runs"] = int(result["archived_runs"]) + len(rows)
+
+    return result
+
+
 def _log_security_policy_signals(app) -> dict[str, object]:
     now = datetime.utcnow()
 
@@ -1716,10 +1837,20 @@ def _log_security_policy_signals(app) -> dict[str, object]:
         archive_result.get("deleted_events"),
         archive_result.get("ok"),
     )
+    execution_archive_result = _archive_due_script_execution_outputs(app, now=now)
+    logger.info(
+        "Execution output policy check: retention_days=%s archive_path=%s due_for_archive=%s archived_runs=%s ok=%s",
+        execution_archive_result.get("retention_days"),
+        execution_archive_result.get("archive_path"),
+        execution_archive_result.get("due_for_archive"),
+        execution_archive_result.get("archived_runs"),
+        execution_archive_result.get("ok"),
+    )
     return {
         "rotation_days": rotation_days,
         "stale_secret_count": int(stale_secret_count),
         "audit_archive": archive_result,
+        "execution_archive": execution_archive_result,
     }
 
 
@@ -2354,7 +2485,10 @@ def run_scrape_cycle(app) -> None:
                 archive_ok = bool(
                     ((policy_signals.get("audit_archive") or {}).get("ok", False))
                 )
-                if not archive_ok:
+                execution_archive_ok = bool(
+                    ((policy_signals.get("execution_archive") or {}).get("ok", False))
+                )
+                if not archive_ok or not execution_archive_ok:
                     maintenance_ok = False
                     logger.warning(
                         "Maintenance security policy checks did not complete successfully. "

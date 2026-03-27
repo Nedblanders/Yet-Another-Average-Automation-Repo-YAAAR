@@ -185,6 +185,19 @@ def mask_command(command: str) -> str:
     return "<redacted>" if is_sensitive_command(command) else command
 
 
+def render_command_output_lines(
+    hostname: str,
+    masked_command: str,
+    command_output: str,
+) -> list[str]:
+    rendered_output = str(command_output or "").strip()
+    if not rendered_output:
+        return []
+    if masked_command == "<redacted>":
+        return [f"[{hostname}] <redacted output suppressed>"]
+    return [f"[{hostname}] {line}" for line in rendered_output.splitlines()]
+
+
 def build_prompt_map() -> dict[bytes, str]:
     endings: dict[bytes, str] = {
         b">": "USER_EXEC",
@@ -473,15 +486,17 @@ def run_target(
                         "output": command_output if masked_command != "<redacted>" else "<redacted>",
                     }
                 )
-                rendered_output = command_output.strip()
-                if rendered_output:
-                    for line in rendered_output.splitlines():
-                        emit_output(
-                            execution_id=request.execution_id,
-                            stream="stdout",
-                            line=f"[{resolved_hostname}] {line}",
-                            target=target,
-                        )
+                for line in render_command_output_lines(
+                    resolved_hostname,
+                    masked_command,
+                    command_output,
+                ):
+                    emit_output(
+                        execution_id=request.execution_id,
+                        stream="stdout",
+                        line=line,
+                        target=target,
+                    )
 
             emit_status(
                 execution_id=request.execution_id,

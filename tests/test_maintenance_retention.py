@@ -68,6 +68,7 @@ from yaar.models import (
     DeviceInterface,
     DeviceInterfaceSample,
     DevicePingSample,
+    ScriptExecution,
     DeviceSnmpSample,
     DeviceSnmpWalk,
 )
@@ -171,6 +172,7 @@ class MaintenanceRetentionLoggingTests(unittest.TestCase):
 
     def setUp(self) -> None:
         with self.app.app_context():
+            ScriptExecution.query.delete()
             DeviceInterfaceSample.query.delete()
             DeviceInterface.query.delete()
             DevicePingSample.query.delete()
@@ -307,6 +309,7 @@ class MaintenanceRetentionLoggingTests(unittest.TestCase):
                     "rotation_days": 90,
                     "stale_secret_count": 0,
                     "audit_archive": {"ok": True},
+                    "execution_archive": {"ok": True},
                 },
             ):
                 snmp_scraper.run_scrape_cycle(self.app)
@@ -354,6 +357,65 @@ class MaintenanceRetentionLoggingTests(unittest.TestCase):
                 payload = json.loads(lines[0])
                 self.assertEqual(payload.get("event_type"), "stale")
                 self.assertEqual(payload.get("details"), {"status": "old"})
+        finally:
+            shutil.rmtree(archive_dir, ignore_errors=True)
+
+    def test_archive_due_script_execution_outputs_persists_file_and_clears_due_rows(self) -> None:
+        archive_dir = os.path.join("instance", "test_execution_archive")
+        shutil.rmtree(archive_dir, ignore_errors=True)
+        try:
+            self.app.config["SCRIPT_EXECUTION_OUTPUT_RETENTION_DAYS"] = 30
+            self.app.config["SCRIPT_EXECUTION_ARCHIVE_PATH"] = archive_dir
+            with self.app.app_context():
+                stale_run = ScriptExecution(
+                    execution_id="exec-stale",
+                    script_name="Old run",
+                    status="completed",
+                    target_count=1,
+                    command_count=1,
+                    stdout="old stdout",
+                    stderr="old stderr",
+                    output_summary={"targets": [{"hostname": "edge-01", "ok": True}]},
+                    created_at=datetime.utcnow() - timedelta(days=90),
+                )
+                fresh_run = ScriptExecution(
+                    execution_id="exec-fresh",
+                    script_name="Fresh run",
+                    status="completed",
+                    target_count=1,
+                    command_count=1,
+                    stdout="fresh stdout",
+                    stderr="",
+                    output_summary={"targets": [{"hostname": "edge-02", "ok": True}]},
+                    created_at=datetime.utcnow() - timedelta(days=1),
+                )
+                db.session.add(stale_run)
+                db.session.add(fresh_run)
+                db.session.commit()
+
+                result = snmp_scraper._archive_due_script_execution_outputs(self.app)
+                self.assertTrue(bool(result.get("ok")))
+                self.assertEqual(int(result.get("due_for_archive") or 0), 1)
+                self.assertEqual(int(result.get("archived_runs") or 0), 1)
+
+                archived_run = db.session.get(ScriptExecution, stale_run.id)
+                retained_run = db.session.get(ScriptExecution, fresh_run.id)
+                self.assertEqual(archived_run.status, "archived")
+                self.assertIsNone(archived_run.stdout)
+                self.assertIsNone(archived_run.stderr)
+                self.assertIsNone(archived_run.output_summary)
+                self.assertEqual(retained_run.status, "completed")
+                self.assertEqual(retained_run.stdout, "fresh stdout")
+
+                archive_file = result.get("archive_file")
+                self.assertIsNotNone(archive_file)
+                with open(str(archive_file), "r", encoding="utf-8") as handle:
+                    lines = [line.strip() for line in handle.readlines() if line.strip()]
+                self.assertEqual(len(lines), 1)
+                payload = json.loads(lines[0])
+                self.assertEqual(payload.get("execution_id"), "exec-stale")
+                self.assertEqual(payload.get("stdout"), "old stdout")
+                self.assertEqual(payload.get("stderr"), "old stderr")
         finally:
             shutil.rmtree(archive_dir, ignore_errors=True)
 

@@ -230,7 +230,7 @@ Key SNMP/poller/IPAM settings (Config.ini):
 - Notifications generated for script updates and comment replies; unread count shown in the sidebar.
 - Script execution is gated by `SCRIPT_EXECUTION_ENABLED` (defaults to disabled in app config).
 - BUG: Comment pop up window is cut off by side of table and the side of the screen - need to move it to the left of the comment as the comment icon is justified right.
-- TODO: Implement the review and approvals tooling
+- Review and approval tooling is implemented for both script documents and execution requests.
 
 ### 8.2) Script Workspace
 - Dedicated editing page for creating and updating scripts.
@@ -386,8 +386,8 @@ Status: Complete
 Status: Complete
 
 ### Phase 6 - Sandboxed Automation (MVP-critical)
-Status: In progress
-Code review evidence for incomplete state:
+Status: Complete
+Code review evidence:
 - Docker-backed execution sandbox orchestrator exists (`yaar/execution_sandbox.py`) and
   `/api/script_launcher/execute` runs Cisco sandbox worker execution + dry-run credential validation.
 - Launcher/runtime integration is implemented: runtime health/mode APIs, WebSocket status/output streaming,
@@ -398,8 +398,10 @@ Code review evidence for incomplete state:
 - Host-key controls are implemented with config-driven behavior:
   default strict approved-key enforcement, plus optional TOFU auto-learn/auto-approve mode.
 - Execution history is implemented with per-device output rendering and archive workflow.
+- Production runs for non-admin users require an execution approval request and admin decision before execution proceeds.
+- Persisted execution output redacts sensitive command content and archives older history output using policy-driven retention.
+- Production mode is blocked until the host-key, execution-approval, and output-retention safeguards are enabled.
 - Test-only sandbox APIs are removed; execution flows through script launcher execution routes only.
-- Remaining gaps: execution approval workflow, expanded vendor policy coverage, and hardened production runtime profile.
 - Script execution remains disabled by default (`SCRIPT_EXECUTION_ENABLED = false`) and sandbox defaults to dry-run.
 
 ### Phase 7 - PostgreSQL Migration Path
@@ -419,11 +421,11 @@ Status: Complete
 - IPv6 is not supported in current IPAM scope (IPv4 only).
 
 ### 14.1 Phase 6 TODOs
-- TODO-P6-001: Add hardened Docker sandbox runtime profile for the Cisco execution worker.
-- TODO-P6-002: Reintroduce a less restrictive vendor command policy if required.
-- TODO-P6-003: Add execution approval workflow.
-- TODO-P6-004: Add persisted execution-output redaction and retention policy hardening.
-- TODO-P6-005: Define and enforce criteria before enabling execution in production.
+- TODO-P6-001: Complete.
+- TODO-P6-002: Deferred. The current command policy is intentionally relaxed; revisit if operational needs change.
+- TODO-P6-003: Complete.
+- TODO-P6-004: Complete.
+- TODO-P6-005: Complete.
 
 ### 14.2 Phase 7 TODOs
 - TODO-P7-001: Add Alembic baseline + migration workflow.

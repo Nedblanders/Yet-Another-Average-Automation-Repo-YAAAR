@@ -218,6 +218,12 @@ def apply_app_config(app, config: ConfigParser) -> None:
         "script_sandbox_require_host_key_approval",
         True,
     )
+    app.config["SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL"] = _get_bool(
+        config,
+        "app",
+        "script_sandbox_require_execution_approval",
+        True,
+    )
     if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:///"):
         engine_options = app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {})
         connect_args = dict(engine_options.get("connect_args", {}))
@@ -401,6 +407,18 @@ def apply_app_config(app, config: ConfigParser) -> None:
         "security",
         "audit_event_archive_path",
         "instance/audit_archive",
+    )
+    app.config["SCRIPT_EXECUTION_OUTPUT_RETENTION_DAYS"] = _get_int(
+        config,
+        "security",
+        "script_execution_output_retention_days",
+        30,
+    )
+    app.config["SCRIPT_EXECUTION_ARCHIVE_PATH"] = _get_str(
+        config,
+        "security",
+        "script_execution_archive_path",
+        "instance/script_execution_archive",
     )
     backup_scope = _get_str(config, "backups", "default_scope", "preferred").strip().lower()
     if backup_scope not in {"preferred", "all_supported"}:

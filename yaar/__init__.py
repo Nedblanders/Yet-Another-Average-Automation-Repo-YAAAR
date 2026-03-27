@@ -24,6 +24,7 @@ _SQLITE_LAYOUT_REBUILD_TABLES = (
     "ipam_addresses",
     "ipam_networks",
     "poll_job_runs",
+    "script_executions",
     "scripts",
 )
 
@@ -300,6 +301,14 @@ def _ensure_sqlite_schema() -> None:
     ensure_column("scripts", "created_at", "DATETIME")
     ensure_column("scripts", "updated_at", "DATETIME")
     ensure_column("scripts", "last_modified_by_id", "INTEGER")
+    ensure_column("script_executions", "execution_plan", "JSON")
+    ensure_column("script_executions", "approval_state", "VARCHAR(32)")
+    ensure_column("script_executions", "approval_requested_at", "DATETIME")
+    ensure_column("script_executions", "approval_requested_reviewer_id", "INTEGER")
+    ensure_column("script_executions", "approval_request_message", "TEXT")
+    ensure_column("script_executions", "approval_decided_at", "DATETIME")
+    ensure_column("script_executions", "approval_decided_by_id", "INTEGER")
+    ensure_column("script_executions", "approval_decision_message", "TEXT")
     ensure_column("sites", "address", "VARCHAR(256)")
     ensure_column("sites", "contact_name", "VARCHAR(64)")
     ensure_column("sites", "contact_email", "VARCHAR(128)")
@@ -387,6 +396,12 @@ def _ensure_sqlite_schema() -> None:
         text(
             "UPDATE scripts SET updated_at = datetime('now') "
             "WHERE updated_at IS NULL"
+        )
+    )
+    db.session.execute(
+        text(
+            "UPDATE script_executions SET approval_state = 'not_required' "
+            "WHERE approval_state IS NULL OR trim(approval_state) = ''"
         )
     )
     db.session.commit()

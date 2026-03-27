@@ -78,6 +78,9 @@ class ExecutionAuditTests(unittest.TestCase):
         self.app.config["TESTING"] = True
         self.app.config["SCRIPT_EXECUTION_ENABLED"] = True
         self.app.config["SCRIPT_SANDBOX_DRY_RUN"] = True
+        self.app.config["SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL"] = True
+        self.app.config["SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL"] = True
+        self.app.config["SCRIPT_EXECUTION_OUTPUT_RETENTION_DAYS"] = 30
 
         login_manager = LoginManager()
         login_manager.init_app(self.app)
@@ -212,6 +215,29 @@ class ExecutionAuditTests(unittest.TestCase):
         self.assertEqual(mock_record.call_count, 1)
         kwargs = mock_record.call_args.kwargs
         self.assertEqual(kwargs.get("event_type"), "execution_mode_changed")
+
+    def test_script_launcher_mode_blocks_production_without_required_guardrails(self) -> None:
+        self.app.config["SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL"] = False
+        with self.app.test_request_context(
+            "/api/script_launcher/mode",
+            method="POST",
+            json={"mode": "production"},
+        ):
+            login_user(self.user)
+            response = script_launcher_mode()
+
+        if isinstance(response, tuple):
+            flask_response, status_code = response
+        else:
+            flask_response, status_code = response, response.status_code
+        self.assertEqual(status_code, 400)
+        payload = flask_response.get_json()
+        self.assertFalse(payload.get("ok"))
+        self.assertIn("Production mode is blocked", payload.get("error", ""))
+        requirements = payload.get("requirements") or []
+        self.assertTrue(
+            any("Execution approval workflow must be enabled" in str(item) for item in requirements)
+        )
 
     def test_script_launcher_mode_rejects_invalid_value(self) -> None:
         with self.app.test_request_context(

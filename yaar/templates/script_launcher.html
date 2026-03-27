@@ -320,6 +320,29 @@
             </div>
             <div class="card-body">
               <div class="border rounded-3 bg-light p-3 mb-3"><div class="text-uppercase text-muted small">Execution plan</div><div class="fw-semibold mt-1" id="executionPlanSummary">Select a script and at least one device before launching.</div></div>
+              <div class="border rounded-3 bg-light p-3 mb-3">
+                <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                  <div>
+                    <div class="text-uppercase text-muted small">Approval workflow</div>
+                    <div class="fw-semibold mt-1" id="approvalWorkflowSummary">Approval is not required for the current run.</div>
+                  </div>
+                  <span class="badge text-bg-secondary" id="approvalWorkflowBadge">Not required</span>
+                </div>
+                <div class="small text-muted mb-3" id="approvalWorkflowDetails">
+                  Production runs may require review before the launcher submits them for execution.
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="approvalReviewerSearch">Administrator reviewer</label>
+                  <input type="search" class="form-control" id="approvalReviewerSearch" placeholder="Search admin user">
+                  <div class="list-group mt-2 d-none" id="approvalReviewerResults"></div>
+                  <div class="form-text" id="approvalReviewerSelected">No reviewer selected.</div>
+                </div>
+                <div class="mb-0">
+                  <label class="form-label" for="approvalMessage">Approval message</label>
+                  <textarea class="form-control" id="approvalMessage" rows="3" placeholder="Add context for the reviewer"></textarea>
+                  <div class="form-text" id="approvalMessageHelp">Optional. This message is included with approval requests.</div>
+                </div>
+              </div>
               <div class="mb-3">
                 <label class="form-label d-block mb-2">Launch pattern</label>
                 <div class="form-check mb-2"><input class="form-check-input" type="radio" name="executionConcurrency" id="concurrencyAll" value="all-at-once" checked><label class="form-check-label" for="concurrencyAll">All at once</label></div>
@@ -385,11 +408,15 @@
       "devices": launcher_devices,
       "runtimeState": launcher_runtime_state,
       "scriptExecutionEnabled": script_execution_enabled,
+      "currentUserIsAdmin": current_user.is_authenticated and current_user.is_admin,
       "canToggleMode": launcher_can_toggle_mode,
+      "approversEndpoint": url_for('main.list_script_approvers'),
       "statusEndpoint": url_for('main.script_launcher_status'),
       "executeEndpoint": url_for('main.script_launcher_execute'),
       "testCredentialsEndpoint": url_for('main.script_launcher_test_credentials'),
       "modeEndpoint": url_for('main.script_launcher_mode'),
+      "approvalDecisionEndpointTemplate": url_for('main.history_execution_approval_decision', execution_row_id=0),
+      "approvalQueueStorageKey": "yaar.scriptLauncherExecutionApprovals",
       "csrfToken": csrf_token(),
     }|tojson }};
   </script>

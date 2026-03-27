@@ -114,17 +114,25 @@ script_execution_enabled = false
 script_sandbox_runtime = docker
 script_sandbox_dry_run = true
 script_sandbox_require_host_key_approval = true
+script_sandbox_require_execution_approval = true
 script_sandbox_image = yaar-script-sandbox:latest
 script_sandbox_network_mode = bridge
 script_sandbox_timeout_seconds = 300
+
+[security]
+script_execution_output_retention_days = 30
+script_execution_archive_path = instance/script_execution_archive
 ```
 
 The launcher now executes inside a Docker sandbox. Host-side SSH execution has been removed from the app runtime.
 `script_sandbox_network_mode = bridge` is the practical default because the sandbox must be able to reach managed devices over SSH.
 Keep `script_sandbox_dry_run = true` until you are ready to run production executions inside the container.
 `script_sandbox_require_host_key_approval = true` is the safer default for real deployments; set it to `false` only if you want TOFU auto-learning.
-The Script Launcher executes approved scripts against selected devices and stores execution history (`/history`) including stdout/stderr.
+`script_sandbox_require_execution_approval = true` gates production runs for non-admin users behind an approval request and admin decision.
+The Script Launcher executes approved scripts against selected devices and stores execution history (`/history`) including stdout/stderr until retention archives older output.
+Sensitive command output is redacted before it is persisted in execution history.
 Administrators can switch execution mode directly on the Script Launcher page using the runtime mode toggle (`Dry-run` / `Production`).
+Production mode is blocked unless host-key approval, execution approval, and output-retention safeguards are enabled.
 The sandbox image is built from `Dockerfile.script-sandbox` and uses `requirements-sandbox.txt` so the web app no longer needs to ship the SSH client dependency itself.
 
 ## SSH host key approvals (optional gate)
