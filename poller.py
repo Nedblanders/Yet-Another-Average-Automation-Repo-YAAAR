@@ -14,7 +14,7 @@ from yaar import create_app
 from yaar.app_config import configure_logging, load_config
 from yaar.extensions import db
 from yaar.models import PollJob
-from yaar.snmp_scraper import start_snmp_scraper
+from yaar.snmp_scraper import start_snmp_scraper, stop_snmp_scraper
 
 logger = logging.getLogger("yaar.poller")
 
@@ -53,6 +53,26 @@ def _run_startup_smoke_check(app) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def _shutdown_timeout_seconds(app) -> float:
+    try:
+        timeout_seconds = float(
+            app.config.get("POLLER_SHUTDOWN_TIMEOUT_SECONDS", 0) or 0
+        )
+    except (TypeError, ValueError):
+        timeout_seconds = 0.0
+    if timeout_seconds <= 0:
+        try:
+            timeout_seconds = float(app.config.get("SNMP_TIMEOUT_SECONDS", 1) or 1)
+        except (TypeError, ValueError):
+            timeout_seconds = 1.0
+    return max(1.0, timeout_seconds)
+
+
+def _force_exit(status: int) -> None:
+    logging.shutdown()
+    os._exit(status)
+
+
 def main() -> int:
     config = load_config()
     configure_logging(config)
@@ -88,8 +108,24 @@ def main() -> int:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        logger.info("Poller shutdown requested.")
-        return 0
+        timeout_seconds = _shutdown_timeout_seconds(app)
+        logger.info(
+            "Poller shutdown requested. Waiting up to %.1fs for active polls.",
+            timeout_seconds,
+        )
+        try:
+            clean_shutdown = stop_snmp_scraper(app, wait_timeout=timeout_seconds)
+        except Exception:
+            logger.exception("Poller shutdown sequence failed.")
+            clean_shutdown = False
+        if clean_shutdown:
+            logger.info("Poller shutdown completed cleanly.")
+            return 0
+        logger.error(
+            "Poller shutdown timed out after %.1fs. Forcing worker termination.",
+            timeout_seconds,
+        )
+        _force_exit(1)
     except Exception:
         logger.exception("Poller crashed.")
         return 1

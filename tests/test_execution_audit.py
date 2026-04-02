@@ -58,7 +58,11 @@ if "ping3" not in sys.modules:
 
 
 from yaar.execution_sandbox import SandboxExecutionResult
-from yaar.routes.main import script_launcher_execute, script_launcher_mode
+from yaar.routes.main import (
+    script_launcher_execute,
+    script_launcher_mode,
+    script_launcher_status,
+)
 
 
 class _ExecutionTestUser(UserMixin):
@@ -74,6 +78,9 @@ class ExecutionAuditTests(unittest.TestCase):
         self.app.config["TESTING"] = True
         self.app.config["SCRIPT_EXECUTION_ENABLED"] = True
         self.app.config["SCRIPT_SANDBOX_DRY_RUN"] = True
+        self.app.config["SCRIPT_SANDBOX_REQUIRE_HOST_KEY_APPROVAL"] = True
+        self.app.config["SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL"] = True
+        self.app.config["SCRIPT_EXECUTION_OUTPUT_RETENTION_DAYS"] = 30
 
         login_manager = LoginManager()
         login_manager.init_app(self.app)
@@ -87,7 +94,14 @@ class ExecutionAuditTests(unittest.TestCase):
 
     def test_sandbox_dry_run_execution_path_is_audited(self) -> None:
         fake_script = SimpleNamespace(id=101, name="Audit Script", version=3)
-        fake_targets = [SimpleNamespace(host="192.0.2.10", port=22)]
+        fake_targets = [
+            SimpleNamespace(
+                device_id=55,
+                hostname="edge-01",
+                host="192.0.2.10",
+                port=22,
+            )
+        ]
         fake_target_metadata = [
             {
                 "device_id": 55,
@@ -99,13 +113,13 @@ class ExecutionAuditTests(unittest.TestCase):
         fake_result = SandboxExecutionResult(
             ok=True,
             execution_id="exec-audit-ok",
-            runtime="docker",
-            started=False,
-            exit_code=None,
+            runtime="docker:cisco",
+            started=True,
+            exit_code=0,
             duration_seconds=0.0,
-            stdout="Sandbox dry-run mode enabled. Command was not executed.",
+            stdout="Docker sandbox execution completed: 1 succeeded, 0 failed.",
             stderr="",
-            command_preview="docker run ...",
+            command_preview="runtime=docker wrapper=cisco mode=dry-run targets=1 commands=1",
         )
         with self.app.test_request_context(
             "/api/script_launcher/execute",
@@ -118,10 +132,10 @@ class ExecutionAuditTests(unittest.TestCase):
             login_user(self.user)
             with patch("yaar.routes.main.record_audit_event") as mock_record, patch(
                 "yaar.routes.main._resolve_execution_commands",
-                return_value=(fake_script, ["show version"]),
+                return_value=(fake_script, ["show version"], "cisco"),
             ), patch(
                 "yaar.routes.main._resolve_execution_targets",
-                return_value=(fake_targets, fake_target_metadata),
+                return_value=(fake_targets, fake_target_metadata, 0),
             ), patch(
                 "yaar.routes.main._find_unapproved_targets",
                 return_value=[],
@@ -137,15 +151,39 @@ class ExecutionAuditTests(unittest.TestCase):
         self.assertEqual(status_code, 202)
         payload = response.get_json()
         self.assertTrue(payload.get("ok"))
-        self.assertFalse(payload.get("execution_started"))
-        self.assertEqual(payload.get("sandbox_runtime"), "docker")
+        self.assertTrue(payload.get("execution_started"))
+        self.assertEqual(payload.get("sandbox_runtime"), "docker:cisco")
         self.assertIsNotNone(payload.get("execution_id"))
         self.assertEqual(mock_record.call_count, 1)
         kwargs = mock_record.call_args.kwargs
-        self.assertEqual(kwargs.get("event_type"), "execution_sandbox_prepared")
+        self.assertEqual(kwargs.get("event_type"), "execution_sandbox_started")
         details = kwargs.get("details") or {}
         self.assertEqual(details.get("command_count"), 1)
         self.assertEqual(details.get("target_count"), 1)
+
+    def test_script_launcher_status_refresh_reports_runtime_state(self) -> None:
+        with self.app.test_request_context(
+            "/api/script_launcher/status?refresh=1",
+            method="GET",
+        ):
+            login_user(self.user)
+            with patch(
+                "yaar.routes.main._check_execution_runtime",
+                return_value=(True, "Ready.", "docker:cisco", "docker"),
+            ):
+                response = script_launcher_status()
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload.get("ok"))
+        status = payload.get("status") or {}
+        self.assertEqual(status.get("runtime_connected"), True)
+        self.assertEqual(status.get("runtime_message"), "Ready.")
+        self.assertEqual(status.get("runtime_name"), "docker:cisco")
+        self.assertEqual(status.get("configured_runtime"), "docker")
+        self.assertEqual(status.get("docker_connected"), True)
+        self.assertEqual(status.get("docker_message"), "Ready.")
+        self.assertEqual(status.get("execution_mode"), "dry-run")
 
     def test_script_launcher_mode_toggle_is_audited(self) -> None:
         with self.app.test_request_context(
@@ -155,8 +193,8 @@ class ExecutionAuditTests(unittest.TestCase):
         ):
             login_user(self.user)
             with patch("yaar.routes.main.record_audit_event") as mock_record, patch(
-                "yaar.routes.main._check_docker_runtime",
-                return_value=(True, "Docker ok"),
+                "yaar.routes.main._check_execution_runtime",
+                return_value=(True, "Ready.", "docker:cisco", "docker"),
             ):
                 response = script_launcher_mode()
 
@@ -168,10 +206,38 @@ class ExecutionAuditTests(unittest.TestCase):
         payload = flask_response.get_json()
         self.assertTrue(payload.get("ok"))
         self.assertEqual(payload.get("mode"), "production")
+        status = payload.get("status") or {}
+        self.assertEqual(status.get("runtime_connected"), True)
+        self.assertEqual(status.get("runtime_message"), "Ready.")
+        self.assertEqual(status.get("runtime_name"), "docker:cisco")
+        self.assertEqual(status.get("configured_runtime"), "docker")
         self.assertFalse(self.app.config["SCRIPT_SANDBOX_DRY_RUN"])
         self.assertEqual(mock_record.call_count, 1)
         kwargs = mock_record.call_args.kwargs
         self.assertEqual(kwargs.get("event_type"), "execution_mode_changed")
+
+    def test_script_launcher_mode_blocks_production_without_required_guardrails(self) -> None:
+        self.app.config["SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL"] = False
+        with self.app.test_request_context(
+            "/api/script_launcher/mode",
+            method="POST",
+            json={"mode": "production"},
+        ):
+            login_user(self.user)
+            response = script_launcher_mode()
+
+        if isinstance(response, tuple):
+            flask_response, status_code = response
+        else:
+            flask_response, status_code = response, response.status_code
+        self.assertEqual(status_code, 400)
+        payload = flask_response.get_json()
+        self.assertFalse(payload.get("ok"))
+        self.assertIn("Production mode is blocked", payload.get("error", ""))
+        requirements = payload.get("requirements") or []
+        self.assertTrue(
+            any("Execution approval workflow must be enabled" in str(item) for item in requirements)
+        )
 
     def test_script_launcher_mode_rejects_invalid_value(self) -> None:
         with self.app.test_request_context(

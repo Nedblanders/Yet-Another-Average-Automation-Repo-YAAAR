@@ -32,6 +32,7 @@ from yaar.forms import (
     PASSWORD_POLICY_MESSAGE,
     PasswordManagementForm,
     ServiceControlForm,
+    SiteHealthMonitoringForm,
     SnmpDefaultsForm,
     SnmpProfileForm,
     SnmpSettingsForm,
@@ -42,7 +43,8 @@ from yaar.models import (
     AuditEvent,
     Device,
     PollerCommand,
-    PollerState,
+    PollerLease,
+    PollerNode,
     SecretStore,
     SnmpOidProfile,
     SshHostKey,
@@ -290,15 +292,39 @@ def _build_security_policy_summary() -> dict[str, object]:
     }
 
 
+def _poller_runtime_thresholds() -> tuple[int, int]:
+    heartbeat_interval = max(
+        5,
+        int(current_app.config.get("POLLER_HEARTBEAT_SECONDS", 15) or 15),
+    )
+    healthy_threshold = max(15, heartbeat_interval * 2)
+    stale_threshold = healthy_threshold * 4
+    return healthy_threshold, stale_threshold
+
+
 def _build_poller_status() -> dict[str, object]:
     now = datetime.utcnow()
-    state = None
+    latest_node = None
+    scheduler_lease = None
+    active_node_count = 0
     latest_poller_command = None
     latest_reload_command = None
     pending_reload_count = 0
     db_query_error = None
     try:
-        state = PollerState.query.get(1)
+        latest_node = (
+            PollerNode.query.order_by(
+                PollerNode.last_heartbeat_at.desc(),
+                PollerNode.updated_at.desc(),
+            ).first()
+        )
+        scheduler_lease = PollerLease.query.get("scheduler")
+        healthy_threshold, _stale_threshold = _poller_runtime_thresholds()
+        active_cutoff = now - timedelta(seconds=healthy_threshold)
+        active_node_count = PollerNode.query.filter(
+            PollerNode.last_heartbeat_at.is_not(None),
+            PollerNode.last_heartbeat_at >= active_cutoff,
+        ).count()
         latest_poller_command = (
             PollerCommand.query.order_by(
                 PollerCommand.created_at.desc(),
@@ -317,7 +343,7 @@ def _build_poller_status() -> dict[str, object]:
     except Exception as exc:
         db_query_error = str(exc)
 
-    heartbeat_at = state.updated_at if state else None
+    heartbeat_at = latest_node.last_heartbeat_at if latest_node else None
     heartbeat_age_seconds: int | None = None
     runtime_status = "Unknown"
     runtime_status_class = "secondary"
@@ -325,11 +351,7 @@ def _build_poller_status() -> dict[str, object]:
 
     if heartbeat_at:
         heartbeat_age_seconds = max(0, int((now - heartbeat_at).total_seconds()))
-        healthy_threshold = max(
-            15,
-            int(current_app.config.get("PING_POLL_INTERVAL_SECONDS", 3)) * 4,
-        )
-        stale_threshold = healthy_threshold * 4
+        healthy_threshold, stale_threshold = _poller_runtime_thresholds()
         if heartbeat_age_seconds <= healthy_threshold:
             runtime_status = "Online"
             runtime_status_class = "success"
@@ -339,9 +361,22 @@ def _build_poller_status() -> dict[str, object]:
         else:
             runtime_status = "Offline"
             runtime_status_class = "danger"
+        leader_detail = ""
+        if (
+            scheduler_lease
+            and scheduler_lease.holder_node_id
+            and scheduler_lease.lease_expires_at
+            and scheduler_lease.lease_expires_at >= now
+        ):
+            leader_detail = f" Scheduler leader: {scheduler_lease.holder_node_id}."
+        node_label = "unknown"
+        if latest_node is not None:
+            node_label = latest_node.node_name or latest_node.node_id or "unknown"
         runtime_status_detail = (
-            f"Last heartbeat {_format_age(heartbeat_age_seconds)} "
-            f"({heartbeat_at.strftime('%Y-%m-%d %H:%M:%S')} UTC)."
+            f"Latest node {node_label} heartbeat {_format_age(heartbeat_age_seconds)} "
+            f"({heartbeat_at.strftime('%Y-%m-%d %H:%M:%S')} UTC). "
+            f"Active nodes: {int(active_node_count)}."
+            f"{leader_detail}"
         )
 
     poller_config_synced = True
@@ -447,7 +482,10 @@ def _build_poller_status() -> dict[str, object]:
     poller_config_progress_visible = poller_update_required
 
     return {
-        "poller_state": state,
+        "poller_state": latest_node,
+        "poller_node": latest_node,
+        "poller_active_node_count": int(active_node_count),
+        "poller_scheduler_lease": scheduler_lease,
         "latest_poller_command": latest_poller_command,
         "poller_runtime_status": runtime_status,
         "poller_runtime_status_class": runtime_status_class,
@@ -684,6 +722,12 @@ def _write_snmp_defaults(form: SnmpDefaultsForm) -> None:
             "ping_timeout_seconds",
             str(form.ping_timeout_seconds.data),
         )
+    if form.ping_failures_offline_threshold.data is not None:
+        config.set(
+            "snmp",
+            "ping_failures_offline_threshold",
+            str(form.ping_failures_offline_threshold.data),
+        )
     if form.scrape_interval_seconds.data is not None:
         config.set(
             "snmp",
@@ -769,18 +813,30 @@ def _write_snmp_defaults(form: SnmpDefaultsForm) -> None:
         "scheduler_enabled",
         "true" if form.scheduler_enabled.data else "false",
     )
+    config.set(
+        "snmp",
+        "poll_stagger_enabled",
+        "true" if form.poll_stagger_enabled.data else "false",
+    )
     with open(get_config_path(), "w", encoding="utf-8") as handle:
         config.write(handle)
 
-    current_app.config["PING_POLL_INTERVAL_SECONDS"] = (
+    current_app.config["PING_POLL_INTERVAL_SECONDS"] = max(
+        2,
         form.ping_interval_seconds.data
         if form.ping_interval_seconds.data is not None
-        else 3
+        else 3,
     )
     current_app.config["PING_TIMEOUT_SECONDS"] = (
         form.ping_timeout_seconds.data
         if form.ping_timeout_seconds.data is not None
         else 1
+    )
+    current_app.config["PING_FAILURES_OFFLINE_THRESHOLD"] = max(
+        1,
+        form.ping_failures_offline_threshold.data
+        if form.ping_failures_offline_threshold.data is not None
+        else 3,
     )
     current_app.config["SNMP_SCRAPE_INTERVAL"] = (
         form.scrape_interval_seconds.data
@@ -865,6 +921,116 @@ def _write_snmp_defaults(form: SnmpDefaultsForm) -> None:
     current_app.config["SNMP_SCHEDULER_ENABLED"] = bool(
         form.scheduler_enabled.data
     )
+    current_app.config["POLL_STAGGER_ENABLED"] = bool(
+        form.poll_stagger_enabled.data
+    )
+
+
+def _write_site_health_settings(form: SiteHealthMonitoringForm) -> None:
+    config = load_config(include_local_overrides=False)
+    if not config.has_section("site_health"):
+        config.add_section("site_health")
+    config.set("site_health", "status_offline_weight", str(form.status_offline_weight.data))
+    config.set("site_health", "status_warning_weight", str(form.status_warning_weight.data))
+    config.set("site_health", "status_unknown_weight", str(form.status_unknown_weight.data))
+    config.set(
+        "site_health",
+        "status_maintenance_weight",
+        str(form.status_maintenance_weight.data),
+    )
+    config.set("site_health", "interface_issue_weight", str(form.interface_issue_weight.data))
+    config.set("site_health", "latency_issue_weight", str(form.latency_issue_weight.data))
+    config.set("site_health", "poller_issue_weight", str(form.poller_issue_weight.data))
+    config.set("site_health", "interface_component_cap", str(form.interface_component_cap.data))
+    config.set("site_health", "latency_component_cap", str(form.latency_component_cap.data))
+    config.set("site_health", "poller_component_cap", str(form.poller_component_cap.data))
+    config.set(
+        "site_health",
+        "ipam_unmuted_warning_weight",
+        str(form.ipam_unmuted_warning_weight.data),
+    )
+    config.set("site_health", "ipam_component_cap", str(form.ipam_component_cap.data))
+    config.set("site_health", "warning_threshold", str(form.warning_threshold.data))
+    config.set("site_health", "elevated_threshold", str(form.elevated_threshold.data))
+    config.set("site_health", "critical_threshold", str(form.critical_threshold.data))
+    with open(get_config_path(), "w", encoding="utf-8") as handle:
+        config.write(handle)
+
+    current_app.config["SITE_HEALTH_STATUS_OFFLINE_WEIGHT"] = (
+        int(form.status_offline_weight.data)
+        if form.status_offline_weight.data is not None
+        else 35
+    )
+    current_app.config["SITE_HEALTH_STATUS_WARNING_WEIGHT"] = (
+        int(form.status_warning_weight.data)
+        if form.status_warning_weight.data is not None
+        else 22
+    )
+    current_app.config["SITE_HEALTH_STATUS_UNKNOWN_WEIGHT"] = (
+        int(form.status_unknown_weight.data)
+        if form.status_unknown_weight.data is not None
+        else 18
+    )
+    current_app.config["SITE_HEALTH_STATUS_MAINTENANCE_WEIGHT"] = (
+        int(form.status_maintenance_weight.data)
+        if form.status_maintenance_weight.data is not None
+        else 10
+    )
+    current_app.config["SITE_HEALTH_INTERFACE_ISSUE_WEIGHT"] = (
+        int(form.interface_issue_weight.data)
+        if form.interface_issue_weight.data is not None
+        else 6
+    )
+    current_app.config["SITE_HEALTH_LATENCY_ISSUE_WEIGHT"] = (
+        int(form.latency_issue_weight.data)
+        if form.latency_issue_weight.data is not None
+        else 8
+    )
+    current_app.config["SITE_HEALTH_POLLER_ISSUE_WEIGHT"] = (
+        int(form.poller_issue_weight.data)
+        if form.poller_issue_weight.data is not None
+        else 30
+    )
+    current_app.config["SITE_HEALTH_INTERFACE_COMPONENT_CAP"] = (
+        int(form.interface_component_cap.data)
+        if form.interface_component_cap.data is not None
+        else 20
+    )
+    current_app.config["SITE_HEALTH_LATENCY_COMPONENT_CAP"] = (
+        int(form.latency_component_cap.data)
+        if form.latency_component_cap.data is not None
+        else 20
+    )
+    current_app.config["SITE_HEALTH_POLLER_COMPONENT_CAP"] = (
+        int(form.poller_component_cap.data)
+        if form.poller_component_cap.data is not None
+        else 20
+    )
+    current_app.config["SITE_HEALTH_IPAM_UNMUTED_WARNING_WEIGHT"] = (
+        int(form.ipam_unmuted_warning_weight.data)
+        if form.ipam_unmuted_warning_weight.data is not None
+        else 8
+    )
+    current_app.config["SITE_HEALTH_IPAM_COMPONENT_CAP"] = (
+        int(form.ipam_component_cap.data)
+        if form.ipam_component_cap.data is not None
+        else 25
+    )
+    current_app.config["SITE_HEALTH_WARNING_THRESHOLD"] = (
+        int(form.warning_threshold.data)
+        if form.warning_threshold.data is not None
+        else 30
+    )
+    current_app.config["SITE_HEALTH_ELEVATED_THRESHOLD"] = (
+        int(form.elevated_threshold.data)
+        if form.elevated_threshold.data is not None
+        else 55
+    )
+    current_app.config["SITE_HEALTH_CRITICAL_THRESHOLD"] = (
+        int(form.critical_threshold.data)
+        if form.critical_threshold.data is not None
+        else 80
+    )
 
 
 @bp.route("/settings", methods=["GET", "POST"])
@@ -875,6 +1041,7 @@ def settings():
 
     snmp_form = SnmpSettingsForm(prefix="snmp")
     defaults_form = SnmpDefaultsForm(prefix="defaults")
+    site_health_form = SiteHealthMonitoringForm(prefix="site_health")
     profile_form = SnmpProfileForm(prefix="profile")
     user_form = UserCreateForm(prefix="user")
     password_form = PasswordManagementForm(prefix="password")
@@ -938,6 +1105,16 @@ def settings():
         if errors:
             message = f"{message} {' '.join(errors)}"
         flash(message, "warning")
+
+    if site_health_form.submit.data and site_health_form.validate_on_submit():
+        _write_site_health_settings(site_health_form)
+        flash("Site health monitoring settings updated.", "success")
+        return redirect(url_for("main.settings"))
+    elif site_health_form.submit.data and site_health_form.errors:
+        flash(
+            "Site health monitoring settings validation failed. Please review the highlighted fields.",
+            "warning",
+        )
 
     if profile_form.submit.data and profile_form.validate_on_submit():
         profile_id_raw = profile_form.profile_id.data or ""
@@ -1080,6 +1257,9 @@ def settings():
         defaults_form.ping_timeout_seconds.data = current_app.config.get(
             "PING_TIMEOUT_SECONDS", 1
         )
+        defaults_form.ping_failures_offline_threshold.data = current_app.config.get(
+            "PING_FAILURES_OFFLINE_THRESHOLD", 3
+        )
         defaults_form.scrape_interval_seconds.data = current_app.config.get(
             "SNMP_SCRAPE_INTERVAL", 30
         )
@@ -1130,6 +1310,54 @@ def settings():
         )
         defaults_form.scheduler_enabled.data = current_app.config.get(
             "SNMP_SCHEDULER_ENABLED", True
+        )
+        defaults_form.poll_stagger_enabled.data = current_app.config.get(
+            "POLL_STAGGER_ENABLED", True
+        )
+        site_health_form.status_offline_weight.data = current_app.config.get(
+            "SITE_HEALTH_STATUS_OFFLINE_WEIGHT", 35
+        )
+        site_health_form.status_warning_weight.data = current_app.config.get(
+            "SITE_HEALTH_STATUS_WARNING_WEIGHT", 22
+        )
+        site_health_form.status_unknown_weight.data = current_app.config.get(
+            "SITE_HEALTH_STATUS_UNKNOWN_WEIGHT", 18
+        )
+        site_health_form.status_maintenance_weight.data = current_app.config.get(
+            "SITE_HEALTH_STATUS_MAINTENANCE_WEIGHT", 10
+        )
+        site_health_form.interface_issue_weight.data = current_app.config.get(
+            "SITE_HEALTH_INTERFACE_ISSUE_WEIGHT", 6
+        )
+        site_health_form.latency_issue_weight.data = current_app.config.get(
+            "SITE_HEALTH_LATENCY_ISSUE_WEIGHT", 8
+        )
+        site_health_form.poller_issue_weight.data = current_app.config.get(
+            "SITE_HEALTH_POLLER_ISSUE_WEIGHT", 30
+        )
+        site_health_form.interface_component_cap.data = current_app.config.get(
+            "SITE_HEALTH_INTERFACE_COMPONENT_CAP", 20
+        )
+        site_health_form.latency_component_cap.data = current_app.config.get(
+            "SITE_HEALTH_LATENCY_COMPONENT_CAP", 20
+        )
+        site_health_form.poller_component_cap.data = current_app.config.get(
+            "SITE_HEALTH_POLLER_COMPONENT_CAP", 20
+        )
+        site_health_form.ipam_unmuted_warning_weight.data = current_app.config.get(
+            "SITE_HEALTH_IPAM_UNMUTED_WARNING_WEIGHT", 8
+        )
+        site_health_form.ipam_component_cap.data = current_app.config.get(
+            "SITE_HEALTH_IPAM_COMPONENT_CAP", 25
+        )
+        site_health_form.warning_threshold.data = current_app.config.get(
+            "SITE_HEALTH_WARNING_THRESHOLD", 30
+        )
+        site_health_form.elevated_threshold.data = current_app.config.get(
+            "SITE_HEALTH_ELEVATED_THRESHOLD", 55
+        )
+        site_health_form.critical_threshold.data = current_app.config.get(
+            "SITE_HEALTH_CRITICAL_THRESHOLD", 80
         )
         snmp_form.walk_enabled.data = current_app.config.get("SNMP_WALK_ENABLED", True)
         snmp_form.mib_resolution_enabled.data = current_app.config.get(
@@ -1208,11 +1436,15 @@ def settings():
     database_exists = bool(database_path and database_path.exists())
     database_size = database_path.stat().st_size if database_exists else None
     database_backups = _list_database_backups(limit=10)
+    from yaar.routes.main import _build_dashboard_data
+
+    dashboard = _build_dashboard_data()
 
     return render_template(
         "settings.html",
         snmp_form=snmp_form,
         defaults_form=defaults_form,
+        site_health_form=site_health_form,
         profile_form=profile_form,
         user_form=user_form,
         password_form=password_form,
@@ -1241,6 +1473,7 @@ def settings():
         database_exists=database_exists,
         database_size_display=_format_bytes(database_size),
         database_backups=database_backups,
+        dashboard=dashboard,
         latest_poller_command=poller_status.get("latest_poller_command"),
         poller_state=poller_status.get("poller_state"),
         poller_runtime_status=poller_status.get("poller_runtime_status"),
@@ -1482,6 +1715,32 @@ def reject_ssh_host_key(host_key_id: int):
         ip_address=get_client_ip(),
     )
     flash("SSH host key rejected.", "success")
+    return redirect(url_for("main.settings"))
+
+
+@bp.route("/settings/ssh_host_keys/<int:host_key_id>/delete", methods=["POST"])
+def delete_ssh_host_key(host_key_id: int):
+    redirect_response = _require_admin()
+    if redirect_response:
+        return redirect_response
+    host_key = SshHostKey.query.get_or_404(host_key_id)
+    details = {
+        "hostname": host_key.hostname,
+        "port": host_key.port,
+        "fingerprint_sha256": host_key.fingerprint_sha256,
+        "status": host_key.status,
+    }
+    db.session.delete(host_key)
+    db.session.commit()
+    record_audit_event(
+        actor_id=current_user.id if current_user.is_authenticated else None,
+        event_type="ssh_host_key_deleted",
+        entity_type="ssh_host_key",
+        entity_id=host_key_id,
+        details=details,
+        ip_address=get_client_ip(),
+    )
+    flash("SSH host key deleted.", "success")
     return redirect(url_for("main.settings"))
 
 

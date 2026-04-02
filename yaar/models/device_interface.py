@@ -17,6 +17,8 @@ class DeviceInterface(db.Model):
     name = db.Column(db.String(128), nullable=True)
     descr = db.Column(db.String(255), nullable=True)
     alias = db.Column(db.String(255), nullable=True)
+    is_monitored = db.Column(db.Boolean, nullable=False, default=True)
+    criticality = db.Column(db.Integer, nullable=False, default=3)
     admin_status = db.Column(db.Integer, nullable=True)
     oper_status = db.Column(db.Integer, nullable=True)
     if_type = db.Column(db.Integer, nullable=True)

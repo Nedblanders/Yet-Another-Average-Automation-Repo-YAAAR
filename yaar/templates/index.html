@@ -2,46 +2,7 @@
 {% block title %}Home{% endblock %}
 
 {% block main %}
-  {% set status_order = ['Online', 'Warning', 'Offline', 'Maintenance', 'Unknown'] %}
-  {% set status_meta = {
-    'Online': {'icon': 'bi-check-circle-fill', 'class': 'status-online'},
-    'Warning': {'icon': 'bi-exclamation-triangle-fill', 'class': 'status-warning'},
-    'Offline': {'icon': 'bi-x-circle-fill', 'class': 'status-offline'},
-    'Maintenance': {'icon': 'bi-tools', 'class': 'status-maintenance'},
-    'Unknown': {'icon': 'bi-question-circle-fill', 'class': 'status-unknown'},
-  } %}
-  {% macro device_table(devices, status_meta, empty_text) %}
-    <div class="hover-panel-body">
-      {% if devices %}
-        <table class="table table-sm table-hover align-middle mb-0">
-          <thead class="small text-muted">
-            <tr>
-              <th class="text-center">State</th>
-              <th>Device</th>
-              <th>IP</th>
-              <th class="text-end">Open</th>
-            </tr>
-          </thead>
-          <tbody class="small">
-            {% for device in devices %}
-              {% set meta = status_meta.get(device.status, status_meta['Unknown']) %}
-              <tr>
-                <td class="text-center text-muted"><i class="bi {{ meta.icon }}"></i></td>
-                <td>{{ device.name }}</td>
-                <td class="text-muted">{{ device.ip_address }}</td>
-                <td class="text-end">
-                  <a class="text-decoration-none" href="{{ device.detail_url }}">View</a>
-                </td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      {% else %}
-        <div class="hover-panel-empty">{{ empty_text }}</div>
-      {% endif %}
-    </div>
-  {% endmacro %}
-  <div class="container py-4 dashboard-shell" id="dashboard-shell" data-dashboard-url="{{ url_for('main.dashboard_data') }}">
+  <div class="container py-4 dashboard-shell">
     <div id="snmp-alert-banner">
       {% if snmp_alert %}
         <div class="alert alert-{{ snmp_alert }} text-center">
@@ -49,621 +10,182 @@
         </div>
       {% endif %}
     </div>
-    <section class="dashboard-hero text-center">
-      <img src="{{ url_for('static', filename='IMG/YAAR_logo_white_bg.png') }}" alt="Logo" class="logo-hero img-fluid d-inline-block align-text-top">
-      <h1 class="pt-2"><strong>Welcome to YAAR!</strong></h1>
-      <h5 class="mb-3">Yet Another Automation Repository (YAAR)</h5>
-      <p class="pt-2 mb-2"><strong class="text-danger">BE WARNED!</strong><br> This here be the ye' automation tool that nobody asked for!</p>
-      <p class="mb-4">Never to be used for production, les ye' be wishin to serve life at the bottom of Davie Jones's Locker!</p>
-    </section>
-
-    <section class="dashboard-section mt-4">
-      <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
-        <div>
-          <h3 class="mb-1">Sites Overview</h3>
-          <p class="text-muted mb-0">Device health snapshot per site.</p>
-        </div>
-        <div class="text-muted small">Sites tracked: <span id="site-count">{{ site_count }}</span></div>
-      </div>
-      <div class="row g-4 site-manager-grid" id="site-overview-list">
-        {% if site_overview %}
-          {% for entry in site_overview %}
-            <div class="col-12 col-xl-6">
-              <section class="site-board site-board--summary">
-                <div class="site-board-header">
-                  <div>
-                    <h2 class="h5 mb-1">{{ entry.site.name }}</h2>
-                    <div class="text-muted small">
-                      {{ entry.site.location or 'Location not set' }}
-                      {% if entry.site.address %}
-                        <span class="text-muted">| {{ entry.site.address }}</span>
-                      {% endif %}
-                    </div>
-                  </div>
-                  <div class="site-pill site-pill-total">
-                    <div class="site-pill-label">Devices</div>
-                    <div class="site-pill-value">{{ entry.device_count }}</div>
-                  </div>
-                </div>
-                <div class="site-health-grid mt-3">
-                  <div class="status-pill status-neutral" data-status="All" tabindex="0">
-                    <div class="status-pill-icon"><i class="bi bi-hdd-network"></i></div>
-                    <div class="status-pill-body">
-                      <div class="status-pill-label">All devices</div>
-                      <div class="status-pill-count">{{ entry.device_count }}</div>
-                    </div>
-                    <div class="hover-panel hover-panel--wide">
-                      <div class="hover-panel-header">Devices at {{ entry.site.name }}</div>
-                      {{ device_table(entry.devices, status_meta, 'No devices in this site yet.') }}
-                    </div>
-                  </div>
-                  {% for status in status_order %}
-                    {% set meta = status_meta[status] %}
-                    <div class="status-pill {{ meta.class }}" data-status="{{ status }}" tabindex="0">
-                      <div class="status-pill-icon"><i class="bi {{ meta.icon }}"></i></div>
-                      <div class="status-pill-body">
-                        <div class="status-pill-label">{{ status }}</div>
-                        <div class="status-pill-count">{{ entry.status_counts[status] }}</div>
-                      </div>
-                      <div class="hover-panel">
-                        <div class="hover-panel-header">{{ status }} devices at {{ entry.site.name }}</div>
-                        {{ device_table(entry.status_devices[status], status_meta, 'No devices in this state.') }}
-                      </div>
-                    </div>
-                  {% endfor %}
-                </div>
-              </section>
-            </div>
-          {% endfor %}
-        {% else %}
-          <div class="col-12 text-muted">No sites configured yet.</div>
+    {% if poller_stale_device_count > 0 %}
+      <div class="alert alert-warning">
+        <strong>Poller stale-device safeguard active.</strong>
+        {{ poller_stale_device_count }} device(s) exceeded one poll window without updates while the poller was degraded. Device status was forced to Warning and interface status was set to Unknown.
+        {% if poller_issue_summary %}
+          <div class="small mt-1">{{ poller_issue_summary }}</div>
+        {% endif %}
+        {% if poller_stale_device_names %}
+          {% set stale_names = poller_stale_device_names[:8] %}
+          <div class="small mt-1">
+            Affected: {{ stale_names|join(', ') }}{% if poller_stale_device_count > (stale_names|length) %} and {{ poller_stale_device_count - (stale_names|length) }} more{% endif %}.
+          </div>
         {% endif %}
       </div>
+    {% elif poller_issue %}
+      <div class="alert alert-warning text-center">
+        Poller health issue detected. {{ poller_issue_summary or "Polling loops or queue health is degraded." }}
+      </div>
+    {% endif %}
+
+    <section class="dashboard-hero">
+      <div class="dashboard-hero-inner">
+        <div class="dashboard-hero-logo-wrap">
+          <img src="{{ url_for('static', filename='IMG/YAAR_logo_white_bg.png') }}" alt="Logo" class="logo-hero dashboard-hero-logo img-fluid d-inline-block align-text-top">
+        </div>
+        <div class="dashboard-hero-copy">
+          <div class="dashboard-hero-copy-inner">
+            <h1 class="mb-1"><strong>Welcome to YAAR!</strong></h1>
+            <h5 class="mb-3">Yet Another Automation Repository (YAAR)</h5>
+            <p class="mb-3 dashboard-hero-description">YAAR is an automation platform for IPAM, device and site management, SNMP monitoring, script execution, and configuration generation.</p>
+            <div class="dashboard-warning-callout" role="note" aria-label="Warning">
+              <div class="dashboard-warning-title"><i class="bi bi-exclamation-triangle-fill me-1"></i>BE WARNED!</div>
+              <p class="mb-0">This ship be in development and not yet fit for the seven seas. Do not use fer production, les ye' be wishin to serve life at the bottom of Davie Jones's Locker!</p>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section class="dashboard-section mt-5">
+    <section class="dashboard-section workflow-section mt-4" aria-labelledby="workflow-title">
       <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
         <div>
-          <h3 class="mb-1">Realtime Server View</h3>
-          <p class="text-muted mb-0">Live snapshot of pollers, device health, and server resources.</p>
+          <h3 class="mb-1" id="workflow-title">Find Your Workflow</h3>
+          <p class="text-muted mb-0">Select the outcome you need and jump directly to the right tools.</p>
         </div>
-        <div class="text-muted small">Last updated: <span id="dashboard-updated">{{ system_metrics.captured_at }}</span></div>
       </div>
-      <div class="row g-4">
-        <div class="col-12 col-xl-3">
-          <div class="card dashboard-card h-100">
-            <div class="card-header dashboard-card-header">
-              <h5 class="mb-0">Fleet Summary</h5>
-            </div>
-            <div class="card-body">
-              <div class="dashboard-metric-list">
-                <div class="dashboard-metric">
-                  <div class="text-muted small">Devices</div>
-                  <div class="fw-semibold" id="metric-device-count">{{ device_count }}</div>
-                </div>
-                <div class="dashboard-metric">
-                  <div class="text-muted small">Sites</div>
-                  <div class="fw-semibold" id="metric-site-count">{{ site_count }}</div>
-                </div>
-                <div class="dashboard-metric">
-                  <div class="text-muted small">SNMP samples</div>
-                  <div class="fw-semibold" id="metric-snmp-samples">{{ snmp_sample_count }}</div>
-                </div>
-                <div class="dashboard-metric">
-                  <div class="text-muted small">SNMP walks</div>
-                  <div class="fw-semibold" id="metric-snmp-walks">{{ snmp_walk_count }}</div>
-                </div>
-                <div class="dashboard-metric">
-                  <div class="text-muted small">SNMP storage</div>
-                  {% if snmp_max_records > 0 %}
-                    <div class="fw-semibold" id="metric-snmp-storage">{{ snmp_total }} / {{ snmp_max_records }}</div>
-                    <div class="small text-muted" id="metric-snmp-storage-sub">{{ snmp_remaining }} records remaining</div>
-                  {% else %}
-                    <div class="fw-semibold" id="metric-snmp-storage">Unlimited</div>
-                    <div class="small text-muted" id="metric-snmp-storage-sub">{{ snmp_total }} records stored</div>
-                  {% endif %}
-                </div>
+
+      <div class="row g-4 workflow-grid">
+        <div class="col-12 col-lg-4">
+          <article class="workflow-card workflow-card-design h-100">
+            <header class="workflow-card-header">
+              <span class="workflow-card-icon"><i class="bi bi-bezier2"></i></span>
+              <div>
+                <h4 class="workflow-card-title mb-1">Configure</h4>
+                <p class="workflow-card-copy mb-0">Plan addressing, structure sites, and define configuration intent.</p>
               </div>
-            </div>
-          </div>
+            </header>
+            <ul class="workflow-link-list">
+              <li>
+                <a href="{{ url_for('main.ipam_manager') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-diagram-2 me-2"></i>IP Address Manager</span>
+                  <span class="workflow-link-hint">Design network blocks and reservations</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.site_manager') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-diagram-3 me-2"></i>Site Manager</span>
+                  <span class="workflow-link-hint">Model locations, rooms, and racks</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.configuration_manager') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-sliders me-2"></i>Configuration Manager</span>
+                  <span class="workflow-link-hint">Maintain reusable configuration assets</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.script_generator') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-lightning-charge me-2"></i>Configuration Generator</span>
+                  <span class="workflow-link-hint">Generate changes from structured inputs</span>
+                </a>
+              </li>
+            </ul>
+          </article>
         </div>
-        <div class="col-12 col-xl-3">
-          <div class="card dashboard-card h-100">
-            <div class="card-header dashboard-card-header">
-              <h5 class="mb-0">Server Resources</h5>
-            </div>
-            <div class="card-body">
-              <div class="text-muted small mb-2">Snapshot <span id="metric-system-captured-at">{{ system_metrics.captured_at }}</span></div>
-              <div class="d-flex flex-column gap-3">
-                <div>
-                  <div class="text-muted small">Hostname</div>
-                  <div class="fw-semibold" id="metric-system-hostname">{{ system_metrics.hostname }}</div>
-                </div>
-                <div>
-                  <div class="text-muted small">Platform</div>
-                  <div class="fw-semibold" id="metric-system-platform">{{ system_metrics.platform }}</div>
-                </div>
-                <div>
-                  <div class="text-muted small">CPU</div>
-                  <div class="fw-semibold" id="metric-system-cpu">
-                    {% if system_metrics.cpu_percent is not none %}
-                      {{ system_metrics.cpu_percent|round(1) }}% ({{ system_metrics.cpu_count }} cores)
-                    {% else %}
-                      {{ system_metrics.cpu_count }} cores
-                    {% endif %}
-                  </div>
-                  <div class="small text-muted" id="metric-system-load">
-                    {% if system_metrics.load_avg %}
-                      Load avg: {{ system_metrics.load_avg[0]|round(2) }}, {{ system_metrics.load_avg[1]|round(2) }}, {{ system_metrics.load_avg[2]|round(2) }}
-                    {% endif %}
-                  </div>
-                </div>
-                <div>
-                  <div class="text-muted small">Memory</div>
-                  <div class="fw-semibold" id="metric-system-memory">
-                    {% if system_metrics.mem_total %}
-                      {{ (system_metrics.mem_available / 1024 / 1024 / 1024)|round(1) }} GB free / {{ (system_metrics.mem_total / 1024 / 1024 / 1024)|round(1) }} GB
-                    {% else %}
-                      N/A
-                    {% endif %}
-                  </div>
-                  <div class="small text-muted" id="metric-system-memory-sub">
-                    {% if system_metrics.mem_used_pct is not none %}
-                      {{ system_metrics.mem_used_pct|round(1) }}% used
-                    {% endif %}
-                  </div>
-                </div>
-                <div>
-                  <div class="text-muted small">Uptime</div>
-                  <div class="fw-semibold" id="metric-system-uptime">{{ system_metrics.uptime or 'N/A' }}</div>
-                </div>
-                <div>
-                  <div class="text-muted small">Python</div>
-                  <div class="fw-semibold" id="metric-system-python">{{ system_metrics.python_version }}</div>
-                </div>
+
+        <div class="col-12 col-lg-4">
+          <article class="workflow-card workflow-card-monitor h-100">
+            <header class="workflow-card-header">
+              <span class="workflow-card-icon"><i class="bi bi-activity"></i></span>
+              <div>
+                <h4 class="workflow-card-title mb-1">Monitor</h4>
+                <p class="workflow-card-copy mb-0">Track fleet health, runtime state, and operational events.</p>
               </div>
-            </div>
-          </div>
+            </header>
+            <ul class="workflow-link-list">
+              <li>
+                <a href="{{ url_for('main.device_manager') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-table me-2"></i>Device Manager</span>
+                  <span class="workflow-link-hint">Inventory, status, and device-level views</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.site_overview') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-bar-chart-line me-2"></i>Site Overview</span>
+                  <span class="workflow-link-hint">Compare health signals by site</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.notifications') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-bell me-2"></i>Notifications</span>
+                  <span class="workflow-link-hint">Review alerts and actionable events</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.settings') }}#server-view" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-cpu me-2"></i>Server Management</span>
+                  <span class="workflow-link-hint">Runtime resources and poller health</span>
+                </a>
+              </li>
+            </ul>
+          </article>
         </div>
-        <div class="col-12 col-xl-3">
-          <div class="card dashboard-card h-100">
-            <div class="card-header dashboard-card-header">
-              <h5 class="mb-0">Scraper Status</h5>
-            </div>
-            <div class="card-body">
-              <div class="d-flex flex-column gap-3">
-                <div>
-                  <div class="text-muted small">Devices monitored</div>
-                  <div class="fw-semibold" id="metric-scraper-monitored">{{ device_count }} total ({{ snmp_device_count }} SNMP)</div>
-                </div>
-                <div>
-                  <div class="text-muted small">Poller loops</div>
-                  <div class="fw-semibold" id="metric-scraper-loops">
-                    Ping: {{ "Running" if scraper_status.ping_loop_running else "Stopped" }} |
-                    SNMP: {{ "Running" if scraper_status.snmp_loop_running else "Stopped" }}
-                  </div>
-                </div>
-                <div>
-                  <div class="text-muted small">Active poll tasks</div>
-                  <div class="fw-semibold" id="metric-scraper-active">{{ scraper_status.active_tasks }}</div>
-                  <div class="small text-muted" id="metric-scraper-active-detail">Ping: {{ scraper_status.ping_active_tasks }}, SNMP: {{ scraper_status.snmp_active_tasks }}</div>
-                </div>
-                <div>
-                  <div class="text-muted small">Queue status</div>
-                  <div class="fw-semibold" id="metric-scraper-queued">{{ scraper_status.queued_jobs if scraper_status.queued_jobs is not none else "N/A" }}</div>
-                  <div class="small text-muted" id="metric-scraper-queued-detail">Running: {{ scraper_status.running_jobs if scraper_status.running_jobs is not none else "N/A" }}</div>
-                </div>
-                <div>
-                  <div class="text-muted small">Worker pool max</div>
-                  <div class="fw-semibold" id="metric-scraper-worker">{{ scraper_status.worker_max if scraper_status.worker_max is not none else "Auto" }}</div>
-                </div>
-                <div>
-                  <div class="text-muted small">Runtime threads</div>
-                  <div class="fw-semibold" id="metric-scraper-threads">{{ scraper_status.runtime_threads }}</div>
-                </div>
+
+        <div class="col-12 col-lg-4">
+          <article class="workflow-card workflow-card-automate h-100">
+            <header class="workflow-card-header">
+              <span class="workflow-card-icon"><i class="bi bi-gear-wide-connected"></i></span>
+              <div>
+                <h4 class="workflow-card-title mb-1">Automate</h4>
+                <p class="workflow-card-copy mb-0">Build, launch, and review repeatable operational workflows.</p>
               </div>
-            </div>
-          </div>
-        </div>
-        <div class="col-12 col-xl-3">
-          <div class="card dashboard-card h-100">
-            <div class="card-header dashboard-card-header">
-              <h5 class="mb-0">Device Health</h5>
-            </div>
-            <div class="card-body">
-              <div class="d-flex flex-column gap-3">
-                <div>
-                  <div class="text-muted small">Average ping</div>
-                  <div class="fw-semibold" id="metric-avg-ping">
-                    {% if avg_ping_ms is not none %}
-                      {{ avg_ping_ms|round(1) }} ms
-                    {% else %}
-                      N/A
-                    {% endif %}
-                  </div>
-                  <div class="small text-muted" id="metric-avg-ping-samples">Based on {{ ping_sample_count }} samples</div>
-                </div>
-                <div>
-                  <div class="text-muted small">Device status breakdown</div>
-                  <div class="status-breakdown" id="status-breakdown">
-                    {% for status in status_order %}
-                      {% set meta = status_meta[status] %}
-                      <div class="status-pill {{ meta.class }}" data-status="{{ status }}" tabindex="0">
-                        <div class="status-pill-icon"><i class="bi {{ meta.icon }}"></i></div>
-                        <div class="status-pill-body">
-                          <div class="status-pill-label">{{ status }}</div>
-                          <div class="status-pill-count">{{ status_counts[status] }}</div>
-                        </div>
-                        <div class="hover-panel">
-                          <div class="hover-panel-header">{{ status }} devices</div>
-                          {{ device_table(status_devices[status], status_meta, 'No devices in this state.') }}
-                        </div>
-                      </div>
-                    {% endfor %}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+            </header>
+            <ul class="workflow-link-list">
+              <li>
+                <a href="{{ url_for('main.script_manager') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-file-earmark-code me-2"></i>Script Manager</span>
+                  <span class="workflow-link-hint">Create and maintain executable scripts</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.script_launcher') }}" class="workflow-link{% if not script_execution_enabled %} workflow-link-disabled{% endif %}"{% if not script_execution_enabled %} title="In development"{% endif %}>
+                  <span class="workflow-link-main"><i class="bi bi-box-arrow-right me-2"></i>Script Launcher</span>
+                  <span class="workflow-link-hint">Run approved scripts against selected devices</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.backups_and_configs') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-archive me-2"></i>Backups and Configs</span>
+                  <span class="workflow-link-hint">Collect and review versioned device configurations</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.history') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-clock-history me-2"></i>Execution History</span>
+                  <span class="workflow-link-hint">Audit prior automation and outcomes</span>
+                </a>
+              </li>
+              <li>
+                <a href="{{ url_for('main.configuration_workspace') }}" class="workflow-link">
+                  <span class="workflow-link-main"><i class="bi bi-kanban me-2"></i>Configuration Workspace</span>
+                  <span class="workflow-link-hint">Prepare and review generated outputs</span>
+                </a>
+              </li>
+            </ul>
+          </article>
         </div>
       </div>
     </section>
 
     {% if device_count == 0 %}
-      <div class="my-5">
-        <div class="position-relative p-1 text-center text-muted bg-body border border-dashed rounded-5">
-          <button type="button" class="position-absolute top-0 end-0 p-3 m-3 btn-close bg-secondary bg-opacity-10 rounded-pill" aria-label="Close"></button>
-          <svg class="bi mt-1 mb-1" width="48" height="48" aria-hidden="true">
-            <use xlink:href="#check2-circle"></use>
-          </svg>
-
-          <h1 class="text-body-emphasis text-dark">Getting Started</h1>
-          <p class="col-lg-6 mx-auto mb-4 text-dark">
-            To set sail on yer automation journey, navigate through the menu on the left to explore the various features YAAR has to offer. To get started, ye' might want to head over to the Device Manager to add yer devices.
-          </p>
-
-          <a href="{{ url_for('main.device_manager') }}" class="btn btn-secondary px-5 mb-5">
-            Add Devices Now!
-          </a>
-        </div>
-      </div>
+      <section class="dashboard-section mt-4 workflow-empty-state">
+        <h3 class="h5 mb-2">No devices onboarded yet</h3>
+        <p class="text-muted mb-3">Start by adding your first devices, then assign them to sites and enable monitoring and automation workflows.</p>
+        <a href="{{ url_for('main.device_manager') }}" class="btn btn-primary">Open Device Manager</a>
+      </section>
     {% endif %}
   </div>
-{% endblock %}
-
-{% block code %}
-  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
-  <script nonce="{{ csp_nonce }}">
-    (() => {
-      const dashboard = document.getElementById("dashboard-shell");
-      if (!dashboard) {
-        return;
-      }
-      const dashboardUrl = dashboard.dataset.dashboardUrl;
-      if (!dashboardUrl) {
-        return;
-      }
-
-      const statusOrder = ["Online", "Warning", "Offline", "Maintenance", "Unknown"];
-      const statusMeta = {
-        Online: { icon: "bi-check-circle-fill", className: "status-online" },
-        Warning: { icon: "bi-exclamation-triangle-fill", className: "status-warning" },
-        Offline: { icon: "bi-x-circle-fill", className: "status-offline" },
-        Maintenance: { icon: "bi-tools", className: "status-maintenance" },
-        Unknown: { icon: "bi-question-circle-fill", className: "status-unknown" },
-      };
-
-      const escapeHtml = (value) => {
-        return String(value ?? "")
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;")
-          .replace(/'/g, "&#39;");
-      };
-
-      const formatGb = (value) => {
-        if (value === null || value === undefined) {
-          return "N/A";
-        }
-        return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`;
-      };
-
-      const buildDeviceTable = (devices, emptyText) => {
-        if (!devices || devices.length === 0) {
-          return `<div class="hover-panel-empty">${escapeHtml(emptyText)}</div>`;
-        }
-        const rows = devices
-          .map((device) => {
-            const meta = statusMeta[device.status] || statusMeta.Unknown;
-            return `
-              <tr>
-                <td class="text-center text-muted"><i class="bi ${meta.icon}"></i></td>
-                <td>${escapeHtml(device.name)}</td>
-                <td class="text-muted">${escapeHtml(device.ip_address)}</td>
-                <td class="text-end"><a class="text-decoration-none" href="${escapeHtml(device.detail_url)}">View</a></td>
-              </tr>
-            `;
-          })
-          .join("");
-        return `
-          <table class="table table-sm table-hover align-middle mb-0">
-            <thead class="small text-muted">
-              <tr>
-                <th class="text-center">State</th>
-                <th>Device</th>
-                <th>IP</th>
-                <th class="text-end">Open</th>
-              </tr>
-            </thead>
-            <tbody class="small">${rows}</tbody>
-          </table>
-        `;
-      };
-
-      const buildHoverPanel = (title, devices, emptyText, wide = false) => {
-        const panelClass = wide ? "hover-panel hover-panel--wide" : "hover-panel";
-        return `
-          <div class="${panelClass}">
-            <div class="hover-panel-header">${escapeHtml(title)}</div>
-            <div class="hover-panel-body">
-              ${buildDeviceTable(devices, emptyText)}
-            </div>
-          </div>
-        `;
-      };
-
-      const buildStatusPill = (status, count, devices, title, label, wide = false) => {
-        const meta = statusMeta[status] || statusMeta.Unknown;
-        return `
-          <div class="status-pill ${meta.className}" data-status="${escapeHtml(status)}" tabindex="0">
-            <div class="status-pill-icon"><i class="bi ${meta.icon}"></i></div>
-            <div class="status-pill-body">
-              <div class="status-pill-label">${escapeHtml(label ?? status)}</div>
-              <div class="status-pill-count">${count ?? 0}</div>
-            </div>
-            ${buildHoverPanel(title, devices, "No devices in this state.", wide)}
-          </div>
-        `;
-      };
-
-      const buildTotalPill = (count, devices, siteName) => {
-        return `
-          <div class="status-pill status-neutral" data-status="All" tabindex="0">
-            <div class="status-pill-icon"><i class="bi bi-hdd-network"></i></div>
-            <div class="status-pill-body">
-              <div class="status-pill-label">All devices</div>
-              <div class="status-pill-count">${count ?? 0}</div>
-            </div>
-            ${buildHoverPanel(`Devices at ${siteName}`, devices, "No devices in this site yet.", true)}
-          </div>
-        `;
-      };
-
-      const shouldAlignLeft = (pill, panel) => {
-        if (window.matchMedia("(max-width: 991.98px)").matches) {
-          return false;
-        }
-        const rect = pill.getBoundingClientRect();
-        const panelWidth = panel.offsetWidth || 320;
-        const rightLimit = window.innerWidth - 16;
-        return rect.left + panelWidth > rightLimit;
-      };
-
-      const alignHoverPanel = (event) => {
-        const pill = event.target.closest(".status-pill");
-        if (!pill || !dashboard.contains(pill)) {
-          return;
-        }
-        const panel = pill.querySelector(".hover-panel");
-        if (!panel) {
-          return;
-        }
-        panel.classList.remove("hover-panel--left");
-        if (shouldAlignLeft(pill, panel)) {
-          panel.classList.add("hover-panel--left");
-        }
-      };
-
-      const setText = (id, value) => {
-        const target = document.getElementById(id);
-        if (target) {
-          target.textContent = value ?? "";
-        }
-      };
-
-      const updateAlert = (data) => {
-        const container = document.getElementById("snmp-alert-banner");
-        if (!container) {
-          return;
-        }
-        if (!data.snmp_alert || data.snmp_percent === null || !data.snmp_max_records) {
-          container.innerHTML = "";
-          return;
-        }
-        container.innerHTML = `
-          <div class="alert alert-${escapeHtml(data.snmp_alert)} text-center">
-            SNMP storage usage is ${Number(data.snmp_percent).toFixed(1)}% (${data.snmp_total}/${data.snmp_max_records} records).
-          </div>
-        `;
-      };
-
-      const updateMetrics = (data) => {
-        setText("metric-device-count", data.device_count ?? 0);
-        setText("metric-site-count", data.site_count ?? 0);
-        setText("metric-snmp-samples", data.snmp_sample_count ?? 0);
-        setText("metric-snmp-walks", data.snmp_walk_count ?? 0);
-        if (data.snmp_max_records && data.snmp_max_records > 0) {
-          setText("metric-snmp-storage", `${data.snmp_total} / ${data.snmp_max_records}`);
-          setText("metric-snmp-storage-sub", `${data.snmp_remaining} records remaining`);
-        } else {
-          setText("metric-snmp-storage", "Unlimited");
-          setText("metric-snmp-storage-sub", `${data.snmp_total} records stored`);
-        }
-        setText("site-count", data.site_count ?? 0);
-      };
-
-      const updateScraper = (data) => {
-        const scraper = data.scraper_status || {};
-        setText("metric-scraper-monitored", `${data.device_count ?? 0} total (${data.snmp_device_count ?? 0} SNMP)`);
-        const pingLoop = scraper.ping_loop_running ? "Running" : "Stopped";
-        const snmpLoop = scraper.snmp_loop_running ? "Running" : "Stopped";
-        setText("metric-scraper-loops", `Ping: ${pingLoop} | SNMP: ${snmpLoop}`);
-        setText("metric-scraper-active", scraper.active_tasks ?? 0);
-        setText("metric-scraper-active-detail", `Ping: ${scraper.ping_active_tasks ?? 0}, SNMP: ${scraper.snmp_active_tasks ?? 0}`);
-        const queuedJobs = scraper.queued_jobs ?? "N/A";
-        const runningJobs = scraper.running_jobs ?? "N/A";
-        setText("metric-scraper-queued", queuedJobs);
-        setText("metric-scraper-queued-detail", `Running: ${runningJobs}`);
-        setText("metric-scraper-worker", scraper.worker_max === null || scraper.worker_max === undefined ? "Auto" : scraper.worker_max);
-        setText("metric-scraper-threads", scraper.runtime_threads ?? 0);
-      };
-
-      const updateSystem = (data) => {
-        const metrics = data.system_metrics || {};
-        const cpuText = metrics.cpu_percent === null || metrics.cpu_percent === undefined
-          ? `${metrics.cpu_count ?? 0} cores`
-          : `${Number(metrics.cpu_percent).toFixed(1)}% (${metrics.cpu_count ?? 0} cores)`;
-        setText("metric-system-captured-at", metrics.captured_at ?? "N/A");
-        setText("metric-system-hostname", metrics.hostname ?? "N/A");
-        setText("metric-system-platform", metrics.platform ?? "N/A");
-        setText("metric-system-cpu", cpuText);
-        if (metrics.load_avg && metrics.load_avg.length === 3) {
-          setText(
-            "metric-system-load",
-            `Load avg: ${Number(metrics.load_avg[0]).toFixed(2)}, ${Number(metrics.load_avg[1]).toFixed(2)}, ${Number(metrics.load_avg[2]).toFixed(2)}`
-          );
-        } else {
-          setText("metric-system-load", "");
-        }
-        if (metrics.mem_total) {
-          setText(
-            "metric-system-memory",
-            `${formatGb(metrics.mem_available)} free / ${formatGb(metrics.mem_total)}`
-          );
-        } else {
-          setText("metric-system-memory", "N/A");
-        }
-        if (metrics.mem_used_pct !== null && metrics.mem_used_pct !== undefined) {
-          setText("metric-system-memory-sub", `${Number(metrics.mem_used_pct).toFixed(1)}% used`);
-        } else {
-          setText("metric-system-memory-sub", "");
-        }
-        setText("metric-system-uptime", metrics.uptime ?? "N/A");
-        setText("metric-system-python", metrics.python_version ?? "N/A");
-        setText("dashboard-updated", metrics.captured_at ?? "N/A");
-      };
-
-      const updateHealth = (data) => {
-        if (data.avg_ping_ms === null || data.avg_ping_ms === undefined) {
-          setText("metric-avg-ping", "N/A");
-        } else {
-          setText("metric-avg-ping", `${Number(data.avg_ping_ms).toFixed(1)} ms`);
-        }
-        setText("metric-avg-ping-samples", `Based on ${data.ping_sample_count ?? 0} samples`);
-      };
-
-      const renderStatusBreakdown = (data) => {
-        const container = document.getElementById("status-breakdown");
-        if (!container) {
-          return;
-        }
-        const counts = data.status_counts || {};
-        const devicesByStatus = data.status_devices || {};
-        const html = statusOrder
-          .map((status) => {
-            const deviceList = devicesByStatus[status] || [];
-            return buildStatusPill(status, counts[status] ?? 0, deviceList, `${status} devices`);
-          })
-          .join("");
-        container.innerHTML = html;
-      };
-
-      const renderSites = (data) => {
-        const container = document.getElementById("site-overview-list");
-        if (!container) {
-          return;
-        }
-        const sites = data.site_overview || [];
-        if (sites.length === 0) {
-          container.innerHTML = '<div class="col-12 text-muted">No sites configured yet.</div>';
-          return;
-        }
-        const html = sites
-          .map((entry) => {
-            const site = entry.site || {};
-            const locationParts = [];
-            if (site.location) {
-              locationParts.push(site.location);
-            }
-            if (site.address) {
-              locationParts.push(site.address);
-            }
-            const locationLine = locationParts.length ? locationParts.join(" | ") : "Location not set";
-            const totalPill = buildTotalPill(entry.device_count ?? 0, entry.devices || [], site.name || "Site");
-            const statusPills = statusOrder
-              .map((status) => {
-                const deviceList = entry.status_devices ? entry.status_devices[status] || [] : [];
-                const title = `${status} devices at ${site.name || "Site"}`;
-                return buildStatusPill(status, entry.status_counts?.[status] ?? 0, deviceList, title);
-              })
-              .join("");
-            return `
-              <div class="col-12 col-xl-6">
-                <section class="site-board site-board--summary">
-                  <div class="site-board-header">
-                    <div>
-                      <h2 class="h5 mb-1">${escapeHtml(site.name ?? "Unnamed Site")}</h2>
-                      <div class="text-muted small">${escapeHtml(locationLine)}</div>
-                    </div>
-                    <div class="site-pill site-pill-total">
-                      <div class="site-pill-label">Devices</div>
-                      <div class="site-pill-value">${entry.device_count ?? 0}</div>
-                    </div>
-                  </div>
-                  <div class="site-health-grid mt-3">
-                    ${totalPill}
-                    ${statusPills}
-                  </div>
-                </section>
-              </div>
-            `;
-          })
-          .join("");
-        container.innerHTML = html;
-      };
-
-      const refreshDashboard = async () => {
-        try {
-          const response = await fetch(dashboardUrl, { headers: { "Accept": "application/json" } });
-          if (!response.ok) {
-            return;
-          }
-          const data = await response.json();
-          updateAlert(data);
-          updateMetrics(data);
-          updateScraper(data);
-          updateSystem(data);
-          updateHealth(data);
-          renderStatusBreakdown(data);
-          renderSites(data);
-        } catch (error) {
-          return;
-        }
-      };
-
-      refreshDashboard();
-      if (window.io) {
-        const socket = io();
-        socket.on("dashboard_update", () => {
-          if (document.hidden) {
-            return;
-          }
-          refreshDashboard();
-        });
-      }
-      dashboard.addEventListener("mouseover", alignHoverPanel);
-      dashboard.addEventListener("focusin", alignHoverPanel);
-    })();
-  </script>
 {% endblock %}

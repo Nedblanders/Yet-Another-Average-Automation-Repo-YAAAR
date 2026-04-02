@@ -12,8 +12,9 @@ from flask_login import current_user
 from yaar.access_control import get_client_ip, require_admin
 from yaar.extensions import db
 from yaar.audit import record_audit_event
-from yaar.models import Script, ScriptVersion, User, UserNotification
+from yaar.models import Device, Script, ScriptVersion, User, UserNotification
 from yaar.routes import bp
+from yaar.snmp_scraper import get_polling_status
 from yaar.utils import profile_image_url, resolve_profile_image_path
 
 
@@ -1531,8 +1532,94 @@ def get_configuration_version(config_id: int, version_id: int):
     return jsonify({"ok": True, "version": payload})
 
 
+def _format_age_seconds(raw_seconds: object) -> str:
+    try:
+        seconds = max(0, int(raw_seconds))
+    except (TypeError, ValueError):
+        return "unknown"
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, rem_seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {rem_seconds}s"
+    hours, rem_minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours}h {rem_minutes}m"
+    days, rem_hours = divmod(hours, 24)
+    return f"{days}d {rem_hours}h"
+
+
+def _build_system_errors() -> list[dict[str, object]]:
+    now_utc = datetime.utcnow()
+    try:
+        from yaar.routes.settings import _build_poller_status
+
+        poller_status = _build_poller_status()
+        scraper_status = get_polling_status()
+    except Exception as exc:
+        return [
+            {
+                "event_type": "system_error",
+                "title": "System Error: Poller Status Unavailable",
+                "summary": "Unable to read poller runtime state.",
+                "details": [f"Status query failed: {exc}"],
+                "created_at": now_utc,
+            }
+        ]
+
+    runtime_status = str(poller_status.get("poller_runtime_status") or "Unknown")
+    runtime_detail = str(poller_status.get("poller_runtime_status_detail") or "").strip()
+    ping_loop_running = bool(scraper_status.get("ping_loop_running"))
+    snmp_loop_running = bool(scraper_status.get("snmp_loop_running"))
+    queued_jobs_raw = scraper_status.get("queued_jobs")
+    oldest_queue_age_raw = scraper_status.get("queued_oldest_age_seconds")
+
+    try:
+        queued_jobs = int(queued_jobs_raw) if queued_jobs_raw is not None else None
+    except (TypeError, ValueError):
+        queued_jobs = None
+    try:
+        oldest_queue_age_seconds = (
+            int(oldest_queue_age_raw) if oldest_queue_age_raw is not None else None
+        )
+    except (TypeError, ValueError):
+        oldest_queue_age_seconds = None
+
+    snmp_device_count = Device.query.filter(
+        Device.alive_check_method.in_(["snmpv2", "snmpv3"])
+    ).count()
+    if runtime_status != "Offline":
+        return []
+
+    details = []
+    if runtime_detail:
+        details.append(runtime_detail)
+    details.append(f"Ping loop running: {'Yes' if ping_loop_running else 'No'}")
+    details.append(f"SNMP loop running: {'Yes' if snmp_loop_running else 'No'}")
+    details.append(f"SNMP-managed devices: {int(snmp_device_count)}")
+    if queued_jobs is not None:
+        details.append(f"Queued poll jobs: {queued_jobs}")
+    if oldest_queue_age_seconds is not None:
+        details.append(
+            "Oldest queued job age: "
+            f"{_format_age_seconds(oldest_queue_age_seconds)} "
+            f"({oldest_queue_age_seconds}s)"
+        )
+
+    return [
+        {
+            "event_type": "system_error",
+            "title": "System Error: Poller Offline",
+            "summary": "Realtime device health confidence is degraded until poller heartbeats recover.",
+            "details": details,
+            "created_at": now_utc,
+        }
+    ]
+
+
 @bp.route("/notifications", methods=["GET"])
 def notifications():
+    system_errors = _build_system_errors()
     items = (
         UserNotification.query.filter_by(user_id=current_user.id)
         .order_by(UserNotification.created_at.desc())
@@ -1541,6 +1628,7 @@ def notifications():
     )
     return render_template(
         "notifications.html",
+        system_errors=system_errors,
         notifications=items,
     )
 

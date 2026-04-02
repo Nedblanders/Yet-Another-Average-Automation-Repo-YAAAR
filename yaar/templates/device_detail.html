@@ -105,6 +105,14 @@
         </div>
       </div>
       <div class="d-flex flex-wrap gap-2">
+        {% if latest_running_config_backup %}
+          <a
+            class="btn btn-outline-primary"
+            href="{{ url_for('main.backup_and_config_detail', backup_id=latest_running_config_backup.id) }}"
+          >
+            Latest running config
+          </a>
+        {% endif %}
         <a class="btn btn-outline-secondary" href="{{ url_for('main.device_manager') }}">
           Back to device manager
         </a>
@@ -320,6 +328,69 @@
     <div class="card shadow-sm mb-4">
       <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
         <div>
+          <h5 class="mb-0">Recent Script Executions</h5>
+          <div class="text-muted small">Recent launcher runs that included this device.</div>
+        </div>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('main.history', device_id=device.id) }}">
+          View device execution history
+        </a>
+      </div>
+      <div class="card-body">
+        {% if recent_script_executions %}
+          <div class="table-responsive">
+            <table class="table table-sm table-striped align-middle mb-0">
+              <thead class="table-dark">
+                <tr>
+                  <th>Date</th>
+                  <th>Script</th>
+                  <th>Status</th>
+                  <th>Details</th>
+                  <th class="text-end">History</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for run in recent_script_executions %}
+                  <tr>
+                    <td class="small text-nowrap">
+                      {{ run.created_at.strftime('%Y-%m-%d %H:%M:%S') if run.created_at else '-' }}
+                    </td>
+                    <td>
+                      <div class="fw-semibold">{{ run.script_name }}</div>
+                      <div class="small text-muted">v{{ run.script_version or '-' }} | {{ run.execution_id }}</div>
+                    </td>
+                    <td>
+                      <span class="badge {{ run.status_class }}">{{ run.status_label }}</span>
+                    </td>
+                    <td class="small">
+                      <div>{{ run.command_count }} commands</div>
+                      {% if run.duration_seconds is not none %}
+                        <div class="text-muted">{{ '%.2f'|format(run.duration_seconds) }}s</div>
+                      {% elif run.runtime %}
+                        <div class="text-muted">{{ run.runtime }}</div>
+                      {% endif %}
+                      {% if run.message %}
+                        <div class="text-muted">{{ run.message }}</div>
+                      {% endif %}
+                    </td>
+                    <td class="text-end">
+                      <a class="btn btn-sm btn-outline-secondary" href="{{ run.history_link }}">
+                        Open
+                      </a>
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <div class="text-muted">No recent script executions recorded for this device.</div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
           <h5 class="mb-0">Interfaces</h5>
           <div class="text-muted small">Latest SNMP interface inventory.</div>
         </div>
@@ -350,6 +421,8 @@
             <thead class="table-dark">
               <tr>
                 <th>Status</th>
+                <th>Managed</th>
+                <th>Criticality</th>
                 <th>Interface</th>
                 <th>Description</th>
                 <th>Speed</th>
@@ -378,6 +451,14 @@
                       {% endif %}
                       {{ iface.status_label }}
                     </td>
+                    <td>
+                      {% if iface.is_monitored %}
+                        <span class="badge text-bg-success">Yes</span>
+                      {% else %}
+                        <span class="badge text-bg-secondary">No</span>
+                      {% endif %}
+                    </td>
+                    <td>{{ iface.criticality }}</td>
                     <td>{{ iface.name }}</td>
                     <td>{{ iface.description }}</td>
                     <td>{{ iface.speed }}</td>
@@ -396,8 +477,29 @@
                     </td>
                   </tr>
                   <tr id="interfaceDetail{{ loop.index0 }}" class="d-none" data-interface-detail>
-                    <td colspan="7">
+                    <td colspan="9">
                       <div class="interface-detail-content">
+                        <form method="post" action="{{ iface.monitoring_url }}" class="row g-2 align-items-end mb-3">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <div class="col-12 col-md-4">
+                            <label class="form-label form-label-sm mb-1">Managed</label>
+                            <select class="form-select form-select-sm" name="is_monitored">
+                              <option value="1" {% if iface.is_monitored %}selected{% endif %}>Yes</option>
+                              <option value="0" {% if not iface.is_monitored %}selected{% endif %}>No</option>
+                            </select>
+                          </div>
+                          <div class="col-12 col-md-4">
+                            <label class="form-label form-label-sm mb-1">Criticality</label>
+                            <select class="form-select form-select-sm" name="criticality">
+                              {% for level in [1, 2, 3, 4, 5] %}
+                                <option value="{{ level }}" {% if iface.criticality == level %}selected{% endif %}>{{ level }}</option>
+                              {% endfor %}
+                            </select>
+                          </div>
+                          <div class="col-12 col-md-4 d-grid d-md-flex justify-content-md-end">
+                            <button type="submit" class="btn btn-sm btn-outline-primary">Save monitoring</button>
+                          </div>
+                        </form>
                         <div class="row g-2">
                           {% for metric in iface.metrics %}
                             <div class="col-12 col-md-6 col-xl-4">
@@ -417,7 +519,7 @@
                 {% endfor %}
               {% else %}
                 <tr id="interfaceEmptyRow">
-                  <td colspan="7" class="text-muted">No interface data available yet.</td>
+                  <td colspan="9" class="text-muted">No interface data available yet.</td>
                 </tr>
               {% endif %}
             </tbody>

@@ -168,25 +168,25 @@ def apply_app_config(app, config: ConfigParser) -> None:
         config,
         "app",
         "script_sandbox_runtime",
-        "wrapper",
+        "docker",
     ).strip().lower()
     app.config["SCRIPT_SANDBOX_IMAGE"] = _get_str(
         config,
         "app",
         "script_sandbox_image",
-        "python:3.11-slim",
+        "yaar-script-sandbox:latest",
     ).strip()
     app.config["SCRIPT_SANDBOX_NETWORK_MODE"] = _get_str(
         config,
         "app",
         "script_sandbox_network_mode",
-        "none",
+        "bridge",
     ).strip().lower()
     app.config["SCRIPT_SANDBOX_TIMEOUT_SECONDS"] = _get_int(
         config,
         "app",
         "script_sandbox_timeout_seconds",
-        120,
+        300,
     )
     app.config["SCRIPT_SANDBOX_PIDS_LIMIT"] = _get_int(
         config,
@@ -218,6 +218,12 @@ def apply_app_config(app, config: ConfigParser) -> None:
         "script_sandbox_require_host_key_approval",
         True,
     )
+    app.config["SCRIPT_SANDBOX_REQUIRE_EXECUTION_APPROVAL"] = _get_bool(
+        config,
+        "app",
+        "script_sandbox_require_execution_approval",
+        True,
+    )
     if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:///"):
         engine_options = app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {})
         connect_args = dict(engine_options.get("connect_args", {}))
@@ -225,6 +231,11 @@ def apply_app_config(app, config: ConfigParser) -> None:
         connect_args.setdefault("check_same_thread", False)
         engine_options["connect_args"] = connect_args
         engine_options.setdefault("pool_pre_ping", True)
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
+    else:
+        engine_options = dict(app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {}))
+        engine_options.setdefault("pool_pre_ping", True)
+        engine_options.setdefault("pool_recycle", 1800)
         app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
 
     app.config["SERVER_HOST"] = _get_str(config, "server", "host", "127.0.0.1")
@@ -236,8 +247,9 @@ def apply_app_config(app, config: ConfigParser) -> None:
     app.config["SNMP_WALK_SCHEDULER_INTERVAL_SECONDS"] = _get_int(
         config, "snmp", "walk_scheduler_interval_seconds", 300
     )
-    app.config["PING_POLL_INTERVAL_SECONDS"] = _get_int(
-        config, "snmp", "ping_interval_seconds", 3
+    app.config["PING_POLL_INTERVAL_SECONDS"] = max(
+        2,
+        _get_int(config, "snmp", "ping_interval_seconds", 3),
     )
     app.config["PING_TIMEOUT_SECONDS"] = _get_int(
         config, "snmp", "ping_timeout_seconds", 1
@@ -250,6 +262,10 @@ def apply_app_config(app, config: ConfigParser) -> None:
     )
     app.config["PING_SUMMARY_MAX_AGE_SECONDS"] = _get_float(
         config, "snmp", "ping_summary_max_age_seconds", 0
+    )
+    app.config["PING_FAILURES_OFFLINE_THRESHOLD"] = max(
+        1,
+        _get_int(config, "snmp", "ping_failures_offline_threshold", 3),
     )
     app.config["LATENCY_HIGH_THRESHOLD_MS"] = _get_int(
         config, "snmp", "latency_high_threshold_ms", 50
@@ -267,8 +283,20 @@ def apply_app_config(app, config: ConfigParser) -> None:
         config, "snmp", "timeout_seconds", 1
     )
     app.config["SNMP_RETRIES"] = _get_int(config, "snmp", "retries", 1)
+    app.config["SNMP_INVENTORY_TIMEOUT_SECONDS"] = _get_int(
+        config, "snmp", "inventory_timeout_seconds", 0
+    )
+    app.config["SNMP_INVENTORY_RETRIES"] = _get_int(
+        config, "snmp", "inventory_retries", -1
+    )
+    app.config["SNMP_INVENTORY_INTERVAL_SECONDS"] = _get_int(
+        config, "snmp", "inventory_interval_seconds", 900
+    )
     app.config["POLL_MAX_WORKERS"] = _get_int(
         config, "snmp", "poll_max_workers", 0
+    )
+    app.config["PING_MAX_WORKERS"] = _get_int(
+        config, "snmp", "ping_max_workers", 0
     )
     app.config["POLL_GLOBAL_MAX_CONCURRENCY"] = _get_int(
         config, "snmp", "poll_global_max_concurrency", 0
@@ -276,11 +304,41 @@ def apply_app_config(app, config: ConfigParser) -> None:
     app.config["POLL_PER_DEVICE_MAX_CONCURRENCY"] = _get_int(
         config, "snmp", "poll_per_device_max_concurrency", 2
     )
+    app.config["POLLER_SHUTDOWN_TIMEOUT_SECONDS"] = _get_float(
+        config, "snmp", "poller_shutdown_timeout_seconds", 30.0
+    )
     app.config["DB_WRITE_RETRY_ATTEMPTS"] = _get_int(
         config, "snmp", "db_write_retry_attempts", 3
     )
     app.config["DB_WRITE_RETRY_DELAY_SECONDS"] = _get_int(
         config, "snmp", "db_write_retry_delay_seconds", 1
+    )
+    app.config["POLL_JOB_LEASE_SECONDS"] = _get_int(
+        config, "snmp", "poll_job_lease_seconds", 300
+    )
+    app.config["POLLER_STALE_RECOVERY_INTERVAL_SECONDS"] = _get_int(
+        config, "snmp", "poller_stale_recovery_interval_seconds", 30
+    )
+    app.config["POLLER_HEARTBEAT_SECONDS"] = _get_int(
+        config, "snmp", "poller_heartbeat_seconds", 15
+    )
+    app.config["SCHEDULER_LEASE_SECONDS"] = _get_int(
+        config, "snmp", "scheduler_lease_seconds", 45
+    )
+    app.config["POLLER_ROLE"] = _get_str(
+        config, "snmp", "poller_role", "all"
+    ).strip().lower()
+    app.config["POLLER_NODE_ID"] = _get_str(
+        config, "snmp", "poller_node_id", ""
+    ).strip()
+    app.config["POLLER_NODE_NAME"] = _get_str(
+        config, "snmp", "poller_node_name", ""
+    ).strip()
+    app.config["POLLER_GROUP"] = _get_str(
+        config, "snmp", "poller_group", "default"
+    ).strip() or "default"
+    app.config["POLLER_GROUPS"] = _parse_csv(
+        _get_str(config, "snmp", "poller_groups", "")
     )
     app.config["MAINTENANCE_WINDOW_START"] = _get_str(
         config, "snmp", "maintenance_window_start", "22:00"
@@ -293,6 +351,9 @@ def apply_app_config(app, config: ConfigParser) -> None:
     )
     app.config["SNMP_SCHEDULER_ENABLED"] = _get_bool(
         config, "snmp", "scheduler_enabled", True
+    )
+    app.config["POLL_STAGGER_ENABLED"] = _get_bool(
+        config, "snmp", "poll_stagger_enabled", True
     )
     app.config["SNMP_TEMPERATURE_OIDS"] = _parse_csv(
         _get_str(config, "snmp", "temperature_oids", "")
@@ -347,6 +408,28 @@ def apply_app_config(app, config: ConfigParser) -> None:
         "audit_event_archive_path",
         "instance/audit_archive",
     )
+    app.config["SCRIPT_EXECUTION_OUTPUT_RETENTION_DAYS"] = _get_int(
+        config,
+        "security",
+        "script_execution_output_retention_days",
+        30,
+    )
+    app.config["SCRIPT_EXECUTION_ARCHIVE_PATH"] = _get_str(
+        config,
+        "security",
+        "script_execution_archive_path",
+        "instance/script_execution_archive",
+    )
+    backup_scope = _get_str(config, "backups", "default_scope", "preferred").strip().lower()
+    if backup_scope not in {"preferred", "all_supported"}:
+        backup_scope = "preferred"
+    app.config["CONFIG_BACKUP_DEFAULT_SCOPE"] = backup_scope
+    app.config["CONFIG_BACKUP_RECENT_LIMIT"] = _get_int(
+        config,
+        "backups",
+        "recent_limit",
+        50,
+    )
 
     app.config["IPAM_SCAN_INTERVAL_SECONDS"] = _get_int(
         config, "ipam", "scan_interval_seconds", 3600
@@ -365,6 +448,52 @@ def apply_app_config(app, config: ConfigParser) -> None:
     )
     app.config["IPAM_PING_RETRY_DELAY_SECONDS"] = _get_float(
         config, "ipam", "ping_retry_delay_seconds", 0.35
+    )
+
+    app.config["SITE_HEALTH_STATUS_OFFLINE_WEIGHT"] = _get_int(
+        config, "site_health", "status_offline_weight", 35
+    )
+    app.config["SITE_HEALTH_STATUS_WARNING_WEIGHT"] = _get_int(
+        config, "site_health", "status_warning_weight", 22
+    )
+    app.config["SITE_HEALTH_STATUS_UNKNOWN_WEIGHT"] = _get_int(
+        config, "site_health", "status_unknown_weight", 18
+    )
+    app.config["SITE_HEALTH_STATUS_MAINTENANCE_WEIGHT"] = _get_int(
+        config, "site_health", "status_maintenance_weight", 10
+    )
+    app.config["SITE_HEALTH_INTERFACE_ISSUE_WEIGHT"] = _get_int(
+        config, "site_health", "interface_issue_weight", 6
+    )
+    app.config["SITE_HEALTH_LATENCY_ISSUE_WEIGHT"] = _get_int(
+        config, "site_health", "latency_issue_weight", 8
+    )
+    app.config["SITE_HEALTH_POLLER_ISSUE_WEIGHT"] = _get_int(
+        config, "site_health", "poller_issue_weight", 30
+    )
+    app.config["SITE_HEALTH_INTERFACE_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "interface_component_cap", 20
+    )
+    app.config["SITE_HEALTH_LATENCY_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "latency_component_cap", 20
+    )
+    app.config["SITE_HEALTH_POLLER_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "poller_component_cap", 20
+    )
+    app.config["SITE_HEALTH_IPAM_UNMUTED_WARNING_WEIGHT"] = _get_int(
+        config, "site_health", "ipam_unmuted_warning_weight", 8
+    )
+    app.config["SITE_HEALTH_IPAM_COMPONENT_CAP"] = _get_int(
+        config, "site_health", "ipam_component_cap", 25
+    )
+    app.config["SITE_HEALTH_WARNING_THRESHOLD"] = _get_int(
+        config, "site_health", "warning_threshold", 30
+    )
+    app.config["SITE_HEALTH_ELEVATED_THRESHOLD"] = _get_int(
+        config, "site_health", "elevated_threshold", 55
+    )
+    app.config["SITE_HEALTH_CRITICAL_THRESHOLD"] = _get_int(
+        config, "site_health", "critical_threshold", 80
     )
 
     socketio_queue = _get_env_str("SOCKETIO_MESSAGE_QUEUE")

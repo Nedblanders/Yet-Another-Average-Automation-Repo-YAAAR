@@ -35,6 +35,8 @@ class IpamAddress(db.Model):
     last_ping_response_at = db.Column(db.DateTime, nullable=True)
     last_ping_latency_ms = db.Column(db.Float, nullable=True)
     last_ping_error = db.Column(db.String(255), nullable=True)
+    warning_muted_at = db.Column(db.DateTime, nullable=True)
+    warning_muted_by_id = db.Column(db.Integer, nullable=True)
 
     network = db.relationship("IpamNetwork", back_populates="ip_addresses")
 

@@ -99,32 +99,44 @@
                   <tbody>
                     <tr>
                       <th class="text-muted small text-nowrap">Interface</th>
-                      <td>{{ selected_interface.name }}</td>
+                      <td id="interfaceSummaryName">{{ selected_interface.name }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">Description</th>
-                      <td>{{ selected_interface.description }}</td>
+                      <td id="interfaceSummaryDescription">{{ selected_interface.description }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">Status</th>
-                      <td class="{{ selected_interface.status_class }}">
-                        {{ selected_interface.status_label }}
-                        {% if selected_interface.stale %}
-                          <span class="badge text-bg-warning ms-2">Stale</span>
-                        {% endif %}
+                      <td
+                        id="interfaceSummaryStatus"
+                        class="{{ selected_interface.status_class }}"
+                      >
+                        <span id="interfaceSummaryStatusText">{{ selected_interface.status_label }}</span>
+                        <span
+                          id="interfaceSummaryStaleBadge"
+                          class="badge text-bg-warning ms-2 {% if not selected_interface.stale %}d-none{% endif %}"
+                        >Stale</span>
                       </td>
                     </tr>
                     <tr>
+                      <th class="text-muted small text-nowrap">Managed</th>
+                      <td id="interfaceSummaryManaged">{{ "Yes" if selected_interface.is_monitored else "No" }}</td>
+                    </tr>
+                    <tr>
+                      <th class="text-muted small text-nowrap">Criticality</th>
+                      <td id="interfaceSummaryCriticality">{{ selected_interface.criticality }}</td>
+                    </tr>
+                    <tr>
                       <th class="text-muted small text-nowrap">Admin status</th>
-                      <td>{{ selected_interface.admin_status }}</td>
+                      <td id="interfaceSummaryAdminStatus">{{ selected_interface.admin_status }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">Oper status</th>
-                      <td>{{ selected_interface.oper_status }}</td>
+                      <td id="interfaceSummaryOperStatus">{{ selected_interface.oper_status }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">If index</th>
-                      <td>{{ selected_interface.if_index }}</td>
+                      <td id="interfaceSummaryIfIndex">{{ selected_interface.if_index }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -136,31 +148,31 @@
                   <tbody>
                     <tr>
                       <th class="text-muted small text-nowrap">Speed</th>
-                      <td>{{ selected_interface.speed }}</td>
+                      <td id="interfaceSummarySpeed">{{ selected_interface.speed }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">High speed</th>
-                      <td>{{ selected_interface.high_speed }}</td>
+                      <td id="interfaceSummaryHighSpeed">{{ selected_interface.high_speed }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">MTU</th>
-                      <td>{{ selected_interface.mtu }}</td>
+                      <td id="interfaceSummaryMtu">{{ selected_interface.mtu }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">Utilisation</th>
-                      <td>{{ selected_interface.utilization }}</td>
+                      <td id="interfaceSummaryUtilization">{{ selected_interface.utilization }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">In/Out bps</th>
-                      <td>{{ selected_interface.in_bps }} / {{ selected_interface.out_bps }}</td>
+                      <td id="interfaceSummaryInOutBps">{{ selected_interface.in_bps }} / {{ selected_interface.out_bps }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">IP addresses</th>
-                      <td>{{ selected_interface.ip_addresses }}</td>
+                      <td id="interfaceSummaryIpAddresses">{{ selected_interface.ip_addresses }}</td>
                     </tr>
                     <tr>
                       <th class="text-muted small text-nowrap">Last polled</th>
-                      <td>{{ selected_interface.last_polled }}</td>
+                      <td id="interfaceSummaryLastPolled">{{ selected_interface.last_polled }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -190,7 +202,10 @@
               ></canvas>
             </div>
             {% if not has_interface_samples %}
-              <div class="text-muted small mt-2">No interface samples recorded in this range.</div>
+              <div
+                class="text-muted small mt-2 {% if has_interface_samples %}d-none{% endif %}"
+                id="interfaceNoSamplesMessage"
+              >No interface samples recorded in this range.</div>
             {% endif %}
           </div>
         </div>
@@ -248,9 +263,28 @@
         return;
       }
 
+      const interfaceSelect = document.getElementById("interfaceSelect");
       const utilizationTarget = document.getElementById("utilizationChart");
       const errorsTarget = document.getElementById("errorsChart");
       const availabilityTarget = document.getElementById("availabilityChart");
+      const noSamplesMessage = document.getElementById("interfaceNoSamplesMessage");
+      const summaryName = document.getElementById("interfaceSummaryName");
+      const summaryDescription = document.getElementById("interfaceSummaryDescription");
+      const summaryStatus = document.getElementById("interfaceSummaryStatus");
+      const summaryStatusText = document.getElementById("interfaceSummaryStatusText");
+      const summaryStaleBadge = document.getElementById("interfaceSummaryStaleBadge");
+      const summaryManaged = document.getElementById("interfaceSummaryManaged");
+      const summaryCriticality = document.getElementById("interfaceSummaryCriticality");
+      const summaryAdminStatus = document.getElementById("interfaceSummaryAdminStatus");
+      const summaryOperStatus = document.getElementById("interfaceSummaryOperStatus");
+      const summaryIfIndex = document.getElementById("interfaceSummaryIfIndex");
+      const summarySpeed = document.getElementById("interfaceSummarySpeed");
+      const summaryHighSpeed = document.getElementById("interfaceSummaryHighSpeed");
+      const summaryMtu = document.getElementById("interfaceSummaryMtu");
+      const summaryUtilization = document.getElementById("interfaceSummaryUtilization");
+      const summaryInOutBps = document.getElementById("interfaceSummaryInOutBps");
+      const summaryIpAddresses = document.getElementById("interfaceSummaryIpAddresses");
+      const summaryLastPolled = document.getElementById("interfaceSummaryLastPolled");
 
       const timestampsRaw = {{ interface_history.timestamps | tojson }};
       const throughputInRaw = {{ interface_history.in_bps | tojson }};
@@ -290,6 +324,100 @@
         const max = maxValue(values);
         if (!max) return floor;
         return Math.max(floor, Math.ceil(max * 1.1));
+      };
+
+      const setSummaryText = (element, value, fallback = "-") => {
+        if (!element) return;
+        if (value === null || value === undefined || value === "") {
+          element.textContent = fallback;
+          return;
+        }
+        element.textContent = String(value);
+      };
+
+      const updateInterfaceSummary = (summary) => {
+        if (!summary) {
+          setSummaryText(summaryName, "-");
+          setSummaryText(summaryDescription, "-");
+          if (summaryStatus) {
+            summaryStatus.className = "text-muted";
+          }
+          setSummaryText(summaryStatusText, "Unknown", "Unknown");
+          if (summaryStaleBadge) {
+            summaryStaleBadge.classList.add("d-none");
+          }
+          setSummaryText(summaryManaged, "-");
+          setSummaryText(summaryCriticality, "-");
+          setSummaryText(summaryAdminStatus, "-");
+          setSummaryText(summaryOperStatus, "-");
+          setSummaryText(summaryIfIndex, "-");
+          setSummaryText(summarySpeed, "-");
+          setSummaryText(summaryHighSpeed, "-");
+          setSummaryText(summaryMtu, "-");
+          setSummaryText(summaryUtilization, "-");
+          setSummaryText(summaryInOutBps, "-");
+          setSummaryText(summaryIpAddresses, "-");
+          setSummaryText(summaryLastPolled, "-");
+          return;
+        }
+        setSummaryText(summaryName, summary.name);
+        setSummaryText(summaryDescription, summary.description);
+        if (summaryStatus) {
+          summaryStatus.className = summary.status_class || "";
+        }
+        setSummaryText(summaryStatusText, summary.status_label, "Unknown");
+        if (summaryStaleBadge) {
+          summaryStaleBadge.classList.toggle("d-none", !summary.stale);
+        }
+        setSummaryText(summaryManaged, summary.is_monitored ? "Yes" : "No");
+        setSummaryText(summaryCriticality, summary.criticality);
+        setSummaryText(summaryAdminStatus, summary.admin_status);
+        setSummaryText(summaryOperStatus, summary.oper_status);
+        setSummaryText(summaryIfIndex, summary.if_index);
+        setSummaryText(summarySpeed, summary.speed);
+        setSummaryText(summaryHighSpeed, summary.high_speed);
+        setSummaryText(summaryMtu, summary.mtu);
+        setSummaryText(summaryUtilization, summary.utilization);
+        setSummaryText(
+          summaryInOutBps,
+          `${summary.in_bps || "-"} / ${summary.out_bps || "-"}`
+        );
+        setSummaryText(summaryIpAddresses, summary.ip_addresses);
+        setSummaryText(summaryLastPolled, summary.last_polled);
+      };
+
+      const updateInterfaceOptions = (interfaces, selectedIfIndex) => {
+        if (!interfaceSelect) {
+          return;
+        }
+        const selectedValue =
+          selectedIfIndex === null || selectedIfIndex === undefined || selectedIfIndex === ""
+            ? String(interfaceSelect.value || "")
+            : String(selectedIfIndex);
+        interfaceSelect.textContent = "";
+        if (!Array.isArray(interfaces) || !interfaces.length) {
+          const option = document.createElement("option");
+          option.value = "";
+          option.textContent = "No interfaces";
+          interfaceSelect.appendChild(option);
+          return;
+        }
+        interfaces.forEach((iface) => {
+          const option = document.createElement("option");
+          option.value = String(iface.if_index);
+          option.textContent = `${iface.label} (${iface.status_label})`;
+          if (String(iface.if_index) === selectedValue) {
+            option.selected = true;
+          }
+          interfaceSelect.appendChild(option);
+        });
+      };
+
+      const updateNoSamplesMessage = (hasSamples) => {
+        if (!noSamplesMessage) {
+          return;
+        }
+        noSamplesMessage.classList.toggle("d-none", Boolean(hasSamples));
       };
 
       const labels = (timestampsRaw || []).map(toSystemTime);
@@ -505,7 +633,7 @@
       });
 
       const refreshSecondsRaw = throughputTarget?.dataset.refreshSeconds;
-      const refreshIntervalMs = Number.isFinite(Number.parseInt(refreshSecondsRaw, 10))
+      let refreshIntervalMs = Number.isFinite(Number.parseInt(refreshSecondsRaw, 10))
         ? Math.max(Number.parseInt(refreshSecondsRaw, 10), 3) * 1000
         : 30000;
 
@@ -560,6 +688,16 @@
           5
         );
         errorsChart.update("none");
+        updateInterfaceSummary(payload.selected_interface || null);
+        updateInterfaceOptions(payload.interfaces || [], payload.selected_if_index);
+        updateNoSamplesMessage(Boolean(payload.has_samples));
+        if (payload.selected_if_index !== null && payload.selected_if_index !== undefined) {
+          throughputTarget.dataset.ifIndex = String(payload.selected_if_index);
+        }
+        if (Number.isFinite(Number.parseInt(payload.refresh_seconds, 10))) {
+          refreshIntervalMs = Math.max(Number.parseInt(payload.refresh_seconds, 10), 3) * 1000;
+          throughputTarget.dataset.refreshSeconds = String(payload.refresh_seconds);
+        }
       };
 
       let autoRefreshEnabled = true;
@@ -603,7 +741,6 @@
         setAutoRefresh(true);
       }
 
-      const interfaceSelect = document.getElementById("interfaceSelect");
       if (interfaceSelect && interfaceSelect.form) {
         interfaceSelect.addEventListener("change", () => {
           interfaceSelect.form.submit();
@@ -613,6 +750,9 @@
       const deviceId = {{ device.id }};
       if (window.io) {
         const socket = io();
+        socket.on("connect", () => {
+          socket.emit("join_device", { device_id: deviceId });
+        });
         socket.on("device_update", (payload) => {
           if (!payload || payload.device_id !== deviceId) {
             return;

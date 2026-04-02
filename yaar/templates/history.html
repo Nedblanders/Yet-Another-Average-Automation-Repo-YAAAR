@@ -1,15 +1,76 @@
 {% extends 'base.html' %}
 {% block title %}History{% endblock %}
 
+{% block head %}
+  {{ super() }}
+  <style nonce="{{ csp_nonce }}">
+    tr[id^="history-run-"]:target {
+      outline: 2px solid rgba(13, 110, 253, 0.45);
+      outline-offset: -2px;
+      background-color: rgba(13, 110, 253, 0.08);
+    }
+    .history-approval-request {
+      border-left: 0.25rem solid rgba(255, 193, 7, 0.9);
+    }
+  </style>
+{% endblock %}
+
 {% block main %}
   <div class="container">
     <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
     <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
       <div>
         <h1 class="mb-1">Execution History</h1>
-        <p class="text-muted mb-0">Review script runs, targets, and output.</p>
+        <p class="text-muted mb-0">
+          {% if history_device %}
+            Review script runs, targets, and output for {{ history_device.hostname }}.
+          {% else %}
+            Review script runs, targets, and output.
+          {% endif %}
+        </p>
       </div>
       <div class="small text-muted">{{ execution_runs|length }} records</div>
+    </div>
+
+    {% if history_device %}
+      <div class="alert alert-info py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="small mb-0">
+          Filtered to executions that included <strong>{{ history_device.hostname }}</strong>.
+        </div>
+        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('main.history') }}">Clear filter</a>
+      </div>
+    {% endif %}
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-header bg-light d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+        <div>
+          <h2 class="h5 mb-0">Pending execution approvals</h2>
+          <div class="text-muted small">Requests queued by the launcher and any approval-pending rows already rendered in history.</div>
+        </div>
+        <div class="small text-muted" id="pendingApprovalSummary">No pending approvals.</div>
+      </div>
+      <div class="card-body">
+        <div class="table-responsive">
+          <table class="table table-striped table-hover align-middle mb-0">
+            <thead class="table-dark">
+              <tr>
+                <th scope="col">Requested</th>
+                <th scope="col">Script</th>
+                <th scope="col">Reviewer</th>
+                <th scope="col">Targets</th>
+                <th scope="col">Message</th>
+                <th scope="col">Status</th>
+                <th scope="col" class="text-end">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="pendingApprovalTableBody">
+              <tr>
+                <td colspan="7" class="text-muted small">No pending approvals found.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
 
     {% if execution_runs %}
@@ -43,14 +104,21 @@
                     {% set status_badge = 'text-bg-secondary' %}
                   {% endif %}
                   <tr
+                    id="history-run-{{ run.id }}"
                     data-history-row
+                    data-history-status="{{ status }}"
                     data-history-key="run-{{ run.id }}"
                     data-execution-row-id="{{ run.id }}"
+                    data-execution-id="{{ run.execution_id }}"
                     data-stdout="{{ (run.stdout or '')|e }}"
                     data-stderr="{{ (run.stderr or '')|e }}"
                     data-output-summary="{{ (run.output_summary or {})|tojson|forceescape }}"
                     data-archived="{{ 'true' if run.is_archived else 'false' }}"
                     data-script="{{ run.script_name }}"
+                    data-executor="{{ run.executor }}"
+                    data-target-count="{{ run.target_count }}"
+                    data-approval-message="{{ run.approval_request_message or '' }}"
+                    data-approval-reviewer="{{ run.approval_requested_reviewer or '' }}"
                     style="cursor: pointer;"
                   >
                     <td>{{ run.created_at.strftime('%Y-%m-%d %H:%M:%S') if run.created_at else '-' }}</td>
@@ -146,17 +214,348 @@
       const rows = Array.from(document.querySelectorAll("[data-history-row]"));
       const csrfToken = document.getElementById("csrfToken")?.value || "";
       const archiveEndpointTemplate = "{{ url_for('main.archive_history_execution', execution_row_id=0) }}";
+      const approvalDecisionEndpointTemplate = "{{ url_for('main.history_execution_approval_decision', execution_row_id=0) }}";
+      const approvalQueueStorageKey = "yaar.scriptLauncherExecutionApprovals";
+      const currentUserIsAdmin = {{ 'true' if current_user.is_authenticated and current_user.is_admin else 'false' }};
       const detailRows = new Map();
       document.querySelectorAll("[data-history-detail]").forEach((row) => {
         const key = row.getAttribute("data-history-key");
         if (key) detailRows.set(key, row);
       });
       const expandedKeys = new Set();
+      const pendingApprovalSummary = document.getElementById("pendingApprovalSummary");
+      const pendingApprovalTableBody = document.getElementById("pendingApprovalTableBody");
 
       const outputModal = document.getElementById("historyOutputModal");
       const outputScriptLabel = document.getElementById("historyOutputScriptLabel");
       const outputPerDevice = document.getElementById("historyOutputPerDevice");
       const outputStderr = document.getElementById("historyOutputStderr");
+
+      const readApprovalQueue = () => {
+        if (!approvalQueueStorageKey || !window.localStorage) {
+          return [];
+        }
+        try {
+          const parsed = JSON.parse(window.localStorage.getItem(approvalQueueStorageKey) || "[]");
+          return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === "object") : [];
+        } catch (_error) {
+          return [];
+        }
+      };
+
+      const writeApprovalQueue = (items) => {
+        if (!approvalQueueStorageKey || !window.localStorage) {
+          return;
+        }
+        try {
+          window.localStorage.setItem(approvalQueueStorageKey, JSON.stringify(items));
+        } catch (_error) {
+          return;
+        }
+      };
+
+      const getApprovalDecisionEndpoint = (executionRowId) =>
+        approvalDecisionEndpointTemplate.replace(
+          /\/0\/approval_decision$/,
+          `/${String(Number(executionRowId) || 0)}/approval_decision`,
+        );
+
+      const formatStatusLabel = (status) =>
+        String(status || "unknown")
+          .trim()
+          .replaceAll("_", " ")
+          .replace(/\b\w/g, (character) => character.toUpperCase());
+
+      const statusBadgeClass = (status) => {
+        const normalized = String(status || "").trim().toLowerCase();
+        if (normalized === "completed" || normalized === "approved") {
+          return "badge text-bg-success";
+        }
+        if (normalized === "failed" || normalized === "rejected") {
+          return "badge text-bg-danger";
+        }
+        if (normalized === "running") {
+          return "badge text-bg-primary";
+        }
+        if (normalized === "approval_pending") {
+          return "badge text-bg-warning";
+        }
+        if (normalized === "archive" || normalized === "archived") {
+          return "badge text-bg-dark";
+        }
+        return "badge text-bg-secondary";
+      };
+
+      const normalizeApprovalItem = (item) => {
+        const executionRowId = Number.parseInt(String(item?.execution_row_id || item?.id || ""), 10);
+        const executionId = String(item?.execution_id || "").trim();
+        if (!executionRowId && !executionId) {
+          return null;
+        }
+        return {
+          execution_row_id: executionRowId || null,
+          execution_id: executionId || null,
+          script_name: String(item?.script_name || item?.script || "Script"),
+          reviewer_name: String(item?.reviewer_name || item?.requested_by || item?.executor || "Pending approval"),
+          approval_message: String(item?.approval_message || ""),
+          target_count: Number.parseInt(String(item?.target_count || ""), 10) || 0,
+          target_names: Array.isArray(item?.target_names) ? item.target_names : [],
+          requested_at: String(item?.requested_at || item?.updated_at || item?.created_at || ""),
+          status: String(item?.status || "approval_pending"),
+          source: String(item?.source || "queue"),
+        };
+      };
+
+      const scanPendingApprovalRows = () => {
+        const items = [];
+        rows.forEach((row) => {
+          const status = String(row.getAttribute("data-history-status") || row.querySelector("[data-history-status-badge]")?.textContent || "").trim().toLowerCase();
+          if (status !== "approval_pending") {
+            return;
+          }
+          const executionRowId = Number.parseInt(String(row.getAttribute("data-execution-row-id") || ""), 10);
+          items.push({
+            execution_row_id: Number.isFinite(executionRowId) && executionRowId > 0 ? executionRowId : null,
+            execution_id: row.getAttribute("data-execution-id") || null,
+            script_name: row.getAttribute("data-script") || "Script",
+            reviewer_name: row.getAttribute("data-approval-reviewer") || row.getAttribute("data-executor") || "Pending approval",
+            approval_message: row.getAttribute("data-approval-message") || "",
+            target_count: Number.parseInt(String(row.getAttribute("data-target-count") || ""), 10) || 0,
+            target_names: [],
+            requested_at: row.querySelector("td")?.textContent || "",
+            status: "approval_pending",
+            source: "history",
+          });
+        });
+        return items;
+      };
+
+      const getPendingApprovals = () => {
+        const queue = readApprovalQueue().map(normalizeApprovalItem).filter(Boolean);
+        const rowsFromHistory = scanPendingApprovalRows().map(normalizeApprovalItem).filter(Boolean);
+        const merged = new Map();
+        [...rowsFromHistory, ...queue].forEach((item) => {
+          const key = item.execution_row_id ? `row:${item.execution_row_id}` : `id:${item.execution_id || item.requested_at || item.script_name}`;
+          merged.set(key, item);
+        });
+        return Array.from(merged.values()).sort((left, right) => String(right.requested_at || "").localeCompare(String(left.requested_at || "")));
+      };
+
+      const removePendingApproval = (executionRowId, executionId = "") => {
+        const queue = readApprovalQueue();
+        const nextQueue = queue.filter((entry) => {
+          const entryRowId = Number.parseInt(String(entry?.execution_row_id || ""), 10);
+          const entryExecutionId = String(entry?.execution_id || "").trim();
+          if (executionRowId && entryRowId && executionRowId === entryRowId) {
+            return false;
+          }
+          if (executionId && entryExecutionId && executionId === entryExecutionId) {
+            return false;
+          }
+          return true;
+        });
+        writeApprovalQueue(nextQueue);
+        return nextQueue;
+      };
+
+      const applyHistoryApprovalDecision = (executionRowId, action, data = {}) => {
+        const row = document.getElementById(`history-run-${executionRowId}`);
+        if (!row) {
+          return;
+        }
+        const resolvedStatus = String(
+          data?.status || (action === "approve" ? (data?.ok === false ? "failed" : "approved") : "rejected"),
+        )
+          .trim()
+          .toLowerCase();
+        row.setAttribute("data-history-status", resolvedStatus);
+        if (data && typeof data === "object") {
+          if (data.execution_id) {
+            row.setAttribute("data-execution-id", String(data.execution_id));
+          }
+          if (typeof data.stdout === "string") {
+            row.setAttribute("data-stdout", data.stdout);
+          }
+          if (typeof data.stderr === "string") {
+            row.setAttribute("data-stderr", data.stderr);
+          }
+          if (data.output_summary && typeof data.output_summary === "object") {
+            row.setAttribute("data-output-summary", JSON.stringify(data.output_summary));
+          }
+        }
+        const badge = row.querySelector("[data-history-status-badge]");
+        if (badge) {
+          badge.className = statusBadgeClass(resolvedStatus);
+          badge.textContent = formatStatusLabel(resolvedStatus);
+        }
+      };
+
+      const handleApprovalDecision = async (item, action, promptMessage = "") => {
+        const executionRowId = Number.parseInt(String(item?.execution_row_id || ""), 10);
+        if (!Number.isFinite(executionRowId) || executionRowId <= 0) {
+          window.alert("Missing execution row identifier for this approval request.");
+          return;
+        }
+        try {
+          const response = await fetch(getApprovalDecisionEndpoint(executionRowId), {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRFToken": csrfToken,
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              action,
+              decision: action,
+              message: String(promptMessage || "").trim(),
+              approval_message: String(promptMessage || "").trim(),
+              execution_row_id: executionRowId,
+              execution_id: String(item?.execution_id || ""),
+            }),
+          });
+          let data = {};
+          try {
+            data = await response.json();
+          } catch (_parseError) {
+            data = {};
+          }
+          const approvalProcessed = Boolean(
+            action === "approve"
+            && data
+            && typeof data === "object"
+            && (data.approval_state === "approved" || data.status),
+          );
+          if (!response.ok || (data && data.ok === false)) {
+            if (approvalProcessed) {
+              removePendingApproval(executionRowId, String(item?.execution_id || ""));
+              applyHistoryApprovalDecision(executionRowId, action, data);
+              renderPendingApprovals();
+              window.alert(data.error || "Execution failed after approval.");
+              return;
+            }
+            throw new Error(data.error || `Failed to ${action} the approval request.`);
+          }
+          removePendingApproval(executionRowId, String(item?.execution_id || ""));
+          applyHistoryApprovalDecision(executionRowId, action, data);
+          renderPendingApprovals();
+        } catch (error) {
+          window.alert(error instanceof Error ? error.message : `Failed to ${action} the approval request.`);
+        }
+      };
+
+      const renderPendingApprovals = () => {
+        if (!pendingApprovalTableBody) {
+          return;
+        }
+        const pendingApprovals = getPendingApprovals();
+        if (pendingApprovalSummary) {
+          pendingApprovalSummary.textContent = pendingApprovals.length
+            ? `${pendingApprovals.length} pending approval${pendingApprovals.length === 1 ? "" : "s"}`
+            : "No pending approvals.";
+        }
+        pendingApprovalTableBody.innerHTML = "";
+        if (!pendingApprovals.length) {
+          const emptyRow = document.createElement("tr");
+          const emptyCell = document.createElement("td");
+          emptyCell.colSpan = 7;
+          emptyCell.className = "text-muted small";
+          emptyCell.textContent = "No pending approvals found.";
+          emptyRow.appendChild(emptyCell);
+          pendingApprovalTableBody.appendChild(emptyRow);
+          return;
+        }
+        pendingApprovals.forEach((item) => {
+          const row = document.createElement("tr");
+          row.className = "history-approval-request";
+          row.setAttribute("data-pending-approval-row", "");
+          if (item.execution_row_id) {
+            row.setAttribute("data-execution-row-id", String(item.execution_row_id));
+          }
+          if (item.execution_id) {
+            row.setAttribute("data-execution-id", item.execution_id);
+          }
+
+          const requestedCell = document.createElement("td");
+          requestedCell.textContent = item.requested_at || "-";
+
+          const scriptCell = document.createElement("td");
+          scriptCell.textContent = item.script_name || "Script";
+
+          const reviewerCell = document.createElement("td");
+          reviewerCell.textContent = item.reviewer_name || "Pending approval";
+
+          const targetsCell = document.createElement("td");
+          targetsCell.textContent = item.target_count
+            ? `${item.target_count} device${item.target_count === 1 ? "" : "s"}`
+            : "Unknown";
+
+          const messageCell = document.createElement("td");
+          messageCell.textContent = item.approval_message || "-";
+
+          const statusCell = document.createElement("td");
+          const statusBadge = document.createElement("span");
+          statusBadge.className = "badge text-bg-warning";
+          statusBadge.textContent = item.status === "approval_pending" ? "Pending" : String(item.status || "Pending");
+          statusCell.appendChild(statusBadge);
+
+          const actionsCell = document.createElement("td");
+          actionsCell.className = "text-end";
+          const actionsWrap = document.createElement("div");
+          actionsWrap.className = "d-flex flex-wrap justify-content-end gap-2";
+
+          if (item.execution_row_id) {
+            const viewButton = document.createElement("a");
+            viewButton.className = "btn btn-sm btn-outline-secondary";
+            viewButton.href = `#history-run-${item.execution_row_id}`;
+            viewButton.textContent = "View row";
+            actionsWrap.appendChild(viewButton);
+          }
+
+          if (currentUserIsAdmin) {
+            const approveButton = document.createElement("button");
+            approveButton.type = "button";
+            approveButton.className = "btn btn-sm btn-success";
+            approveButton.textContent = "Approve";
+            approveButton.addEventListener("click", async () => {
+              const promptText = window.prompt("Optional approval message:", "");
+              if (promptText === null) {
+                return;
+              }
+              await handleApprovalDecision(item, "approve", promptText);
+            });
+
+            const rejectButton = document.createElement("button");
+            rejectButton.type = "button";
+            rejectButton.className = "btn btn-sm btn-outline-danger";
+            rejectButton.textContent = "Reject";
+            rejectButton.addEventListener("click", async () => {
+              const promptText = window.prompt("Optional rejection message:", "");
+              if (promptText === null) {
+                return;
+              }
+              await handleApprovalDecision(item, "reject", promptText);
+            });
+
+            actionsWrap.appendChild(approveButton);
+            actionsWrap.appendChild(rejectButton);
+          } else {
+            const note = document.createElement("span");
+            note.className = "small text-muted";
+            note.textContent = "Admin review required";
+            actionsWrap.appendChild(note);
+          }
+
+          actionsCell.appendChild(actionsWrap);
+          row.appendChild(requestedCell);
+          row.appendChild(scriptCell);
+          row.appendChild(reviewerCell);
+          row.appendChild(targetsCell);
+          row.appendChild(messageCell);
+          row.appendChild(statusCell);
+          row.appendChild(actionsCell);
+          pendingApprovalTableBody.appendChild(row);
+        });
+      };
 
       const tryParseJson = (raw) => {
         const text = String(raw || "").trim();
@@ -372,6 +771,14 @@
           }
         });
       });
+
+      window.addEventListener("storage", (event) => {
+        if (event.key === approvalQueueStorageKey) {
+          renderPendingApprovals();
+        }
+      });
+
+      renderPendingApprovals();
     })();
   </script>
 {% endblock %}

@@ -39,6 +39,7 @@ class Device(db.Model):
     last_updated = db.Column(db.DateTime, nullable=False)
     configuration = db.Column(db.Text, nullable=True)
     status = db.Column(db.String(32), nullable=True)
+    criticality = db.Column(db.Integer, nullable=False, default=3)
     alive_check_method = db.Column(db.String(16), nullable=False, default="ping")
     snmp_port = db.Column(db.Integer, nullable=True, default=161)
     snmp_community_encrypted = db.Column(db.LargeBinary, nullable=True)
@@ -88,8 +89,17 @@ class Device(db.Model):
         "SecretStore",
         foreign_keys=[ssh_password_secret_id],
     )
+    poller_group = db.Column(db.String(64), nullable=False, default="default")
     enrollment_source = db.Column(db.String(16), nullable=False, default="manual")
     enrollment_completed = db.Column(db.Boolean, nullable=False, default=True)
+    last_ping_poll_at = db.Column(db.DateTime, nullable=True)
+    last_ping_result_at = db.Column(db.DateTime, nullable=True)
+    last_ping_success = db.Column(db.Boolean, nullable=True)
+    last_ping_latency_ms = db.Column(db.Float, nullable=True)
+    consecutive_ping_failures = db.Column(db.Integer, nullable=False, default=0)
+    last_snmp_poll_at = db.Column(db.DateTime, nullable=True)
+    last_inventory_poll_at = db.Column(db.DateTime, nullable=True)
+    last_inventory_success_at = db.Column(db.DateTime, nullable=True)
     site_id = db.Column(db.Integer, db.ForeignKey("sites.id"), nullable=True)
     site_element_id = db.Column(
         db.Integer,
@@ -129,11 +139,6 @@ class Device(db.Model):
         back_populates="device",
         cascade="all, delete-orphan",
     )
-    interface_samples = db.relationship(
-        "DeviceInterfaceSample",
-        back_populates="device",
-        cascade="all, delete-orphan",
-    )
     routes = db.relationship(
         "DeviceRoute",
         back_populates="device",
@@ -143,6 +148,12 @@ class Device(db.Model):
         "DeviceChange",
         back_populates="device",
         cascade="all, delete-orphan",
+    )
+    config_backups = db.relationship(
+        "DeviceConfigBackup",
+        back_populates="device",
+        cascade="all, delete-orphan",
+        order_by="desc(DeviceConfigBackup.collected_at)",
     )
 
     @property
@@ -346,10 +357,12 @@ class Device(db.Model):
             "created_at": self.created_at.isoformat(),
             "last_updated": self.last_updated.isoformat(),
             "alive_check_method": self.alive_check_method,
+            "criticality": self.criticality,
             "snmp_port": self.snmp_port,
             "snmp_walk_mode": self.snmp_walk_mode,
             "script_execution_enabled": bool(self.script_execution_enabled),
             "ssh_username": self.ssh_username,
+            "poller_group": self.poller_group or "default",
             "enrollment_source": self.normalized_enrollment_source,
             "enrollment_completed": bool(self.enrollment_completed),
         }
