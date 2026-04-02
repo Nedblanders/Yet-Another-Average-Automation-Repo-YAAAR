@@ -1,14 +1,17 @@
 {% extends 'base.html' %}
 {% block title %}Script Launcher{% endblock %}
 
+{% block head %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ url_for('static', filename='CSS/script_launcher.css') }}">
+{% endblock %}
+
 {% block main %}
   <div class="container">
-    <input type="hidden" id="csrfToken" value="{{ csrf_token() }}">
-
     <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 mb-4">
       <div>
         <h1 class="mb-1">Script Launcher</h1>
-        <p class="text-muted mb-0">Execute approved scripts against selected devices.</p>
+        <p class="text-muted mb-0">Walk through script selection, device selection, credentials, and execution in four stages.</p>
       </div>
       <div class="d-flex flex-wrap gap-2">
         <span class="badge text-bg-warning align-self-center" id="executionModeBadge">Mode: Dry-run</span>
@@ -20,15 +23,17 @@
         >
           Toggle mode
         </button>
-        <button type="button" class="btn btn-outline-secondary btn-sm" id="refreshRuntimeBtn">Refresh runtime</button>
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="refreshRuntimeBtn">Refresh sandbox</button>
       </div>
     </div>
 
     {% if not script_execution_enabled %}
       <div class="alert alert-warning" role="alert">
-        Script execution is disabled. Enable <code>script_execution_enabled</code> in <code>Config.ini</code> to run scripts.
+        Script execution is disabled. Enable <code>script_execution_enabled</code> in <code>Config.ini</code> to use the launcher.
       </div>
     {% endif %}
+
+    <div id="launcherAlert" class="d-none" role="alert"></div>
 
     <div class="card shadow-sm mb-4">
       <div class="card-body">
@@ -37,27 +42,31 @@
           <div class="text-muted small" id="runtimeUpdatedAt">Updated: -</div>
         </div>
         <div class="row g-3">
-          <div class="col-12 col-md-6 col-xl-4">
-            <div class="border rounded-3 p-3 bg-light h-100">
-              <div class="text-uppercase text-muted small">Execution runtime</div>
-              <div class="d-flex align-items-center gap-2 mt-1">
-                <span class="badge text-bg-secondary" id="dockerStatusBadge">Unknown</span>
-                <span class="small text-muted" id="dockerStatusMessage">Not checked.</span>
+          <div class="col-12 col-md-4">
+            <div class="launcher-stat-card">
+              <div class="text-uppercase text-muted small">Execution sandbox</div>
+              <div class="d-flex align-items-center gap-2 mt-2">
+                <span class="badge text-bg-secondary" id="runtimeStatusBadge">Unknown</span>
+                <span class="small text-muted" id="runtimeStatusMessage">Not checked.</span>
               </div>
             </div>
           </div>
-          <div class="col-12 col-md-6 col-xl-8">
-            <div class="border rounded-3 p-3 bg-light h-100">
-              <div class="d-flex justify-content-between align-items-start">
+          <div class="col-12 col-md-8">
+            <div class="launcher-stat-card">
+              <div class="d-flex justify-content-between align-items-start gap-3">
                 <div>
                   <div class="text-uppercase text-muted small">Execution state</div>
                   <div class="fw-semibold" id="executionStateText">Idle</div>
                   <div class="small text-muted" id="executionStateDetail">No active execution.</div>
                 </div>
+                <div class="d-flex flex-wrap gap-2">
+                  <span class="launcher-summary-chip" id="selectedScriptChip">No script selected</span>
+                  <span class="launcher-summary-chip" id="selectedDeviceChip">0 devices selected</span>
+                </div>
               </div>
-              <div class="progress mt-3" style="height: 0.65rem;">
+              <div class="progress mt-3" style="height: 0.7rem;">
                 <div
-                  class="progress-bar progress-bar-striped"
+                  class="progress-bar"
                   id="executionProgressBar"
                   role="progressbar"
                   style="width: 0%;"
@@ -72,522 +81,345 @@
       </div>
     </div>
 
-    <div class="row g-4">
-      <div class="col-12 col-lg-5">
-        <div class="card shadow-sm h-100">
-          <div class="card-body">
-            <h2 class="h5 mb-3">Execution request</h2>
-
-            <div class="mb-3">
-              <label class="form-label" for="scriptSelect">Script</label>
-              <select class="form-select" id="scriptSelect" {% if not script_execution_enabled %}disabled{% endif %}>
-                <option value="">Select a script</option>
-                {% for script in launcher_scripts %}
-                  <option value="{{ script.id }}">
-                    {{ script.name }} (v{{ script.version }}) - {{ (script.review_status or 'draft')|replace('_', ' ')|title }}
-                  </option>
-                {% endfor %}
-              </select>
-              <div class="form-text" id="scriptMetaText">Only enabled scripts approved by an administrator can run.</div>
-            </div>
-            <div class="mb-3">
-              <label class="form-label" for="scriptPreviewOutput">Script preview</label>
-              <pre class="border rounded bg-light p-2 launcher-output mb-0" id="scriptPreviewOutput">(select a script to preview commands)</pre>
-            </div>
-
-            <div class="mb-3">
-              <label class="form-label" for="sshUsernameInput">SSH username</label>
-              <input type="text" class="form-control" id="sshUsernameInput" maxlength="64" {% if not script_execution_enabled %}disabled{% endif %}>
-              <div class="form-text">Used for selected devices. Leave blank to use stored per-device usernames.</div>
-            </div>
-            <div class="mb-3">
-              <label class="form-label" for="sshPasswordInput">SSH password</label>
-              <input type="password" class="form-control" id="sshPasswordInput" maxlength="128" {% if not script_execution_enabled %}disabled{% endif %}>
-              <div class="form-text">Used for selected devices. Leave blank to use stored encrypted passwords.</div>
-            </div>
-            <div class="mb-3 form-check">
-              <input class="form-check-input" type="checkbox" id="saveSshCredentialsInput" {% if not script_execution_enabled %}disabled{% endif %}>
-              <label class="form-check-label" for="saveSshCredentialsInput">
-                Save provided credentials to selected devices
-              </label>
-            </div>
-
-            <div class="mb-3">
-              <div class="d-flex justify-content-between align-items-center mb-1">
-                <label class="form-label mb-0" for="deviceSearchInput">Devices</label>
-                <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="toggleAllDevicesBtn">Select all</button>
-              </div>
-              <input type="search" class="form-control form-control-sm mb-2" id="deviceSearchInput" placeholder="Search hostname, IP, site">
-              <div class="border rounded p-2 launcher-device-list" id="deviceList">
-                {% for device in launcher_devices %}
-                  <label class="form-check d-flex align-items-start gap-2 py-1 launcher-device-item">
-                    <input
-                      class="form-check-input device-checkbox mt-1"
-                      type="checkbox"
-                      value="{{ device.id }}"
-                      data-search="{{ (device.hostname ~ ' ' ~ device.ip_address ~ ' ' ~ (device.site or '') ~ ' ' ~ (device.status or '') ~ ' ' ~ (device.manufacturer or ''))|lower }}"
-                      {% if not script_execution_enabled %}disabled{% endif %}
-                    >
-                    <span class="small">
-                      <span class="fw-semibold">{{ device.hostname }}</span>
-                      <span class="text-muted">({{ device.ip_address }})</span>
-                      <span class="badge text-bg-light border ms-1">{{ device.manufacturer or 'Unknown vendor' }}</span>
-                      {% if device.site %}
-                        <span class="text-muted d-block">Site: {{ device.site }}</span>
-                      {% endif %}
-                    </span>
-                  </label>
-                {% endfor %}
-              </div>
-              <div class="form-text">Only devices enabled for script execution are shown.</div>
-            </div>
-
-            <div class="mb-3">
-              <label class="form-label" for="sshPortInput">SSH port</label>
-              <input type="number" class="form-control" id="sshPortInput" min="1" max="65535" value="22" {% if not script_execution_enabled %}disabled{% endif %}>
-            </div>
-
-            <div class="d-grid">
-              <button type="button" class="btn btn-primary" id="executeScriptBtn" {% if not script_execution_enabled %}disabled{% endif %}>
-                Execute script
-              </button>
-            </div>
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+          <div>
+            <h2 class="h5 mb-1">Execution workflow</h2>
+            <p class="text-muted small mb-0">Move through each stage in sequence. Your selections stay in place if you step back to review them.</p>
           </div>
+          <div class="small text-muted" id="workflowSummaryText">No script selected.</div>
         </div>
-      </div>
-
-      <div class="col-12 col-lg-7">
-        <div class="card shadow-sm h-100">
-          <div class="card-body d-flex flex-column">
-            <div class="d-flex justify-content-between align-items-start gap-2">
-              <div>
-                <h2 class="h5 mb-1">Execution output</h2>
-                <p class="text-muted small mb-0" id="executionSummary">No execution yet.</p>
-              </div>
-              <span class="badge text-bg-secondary" id="executionResultBadge">Idle</span>
-            </div>
-
-            <div class="mt-3 d-none" id="executionError"></div>
-
-            <div class="mt-3">
-              <div class="small fw-semibold mb-1">Stdout</div>
-              <pre class="border rounded bg-light p-3 mb-3 flex-grow-1 launcher-output" id="executionStdout">(empty)</pre>
-            </div>
-            <div>
-              <div class="small fw-semibold mb-1">Stderr</div>
-              <pre class="border rounded bg-light p-3 mb-0 launcher-output" id="executionStderr">(empty)</pre>
-            </div>
+        <div class="row g-2">
+          <div class="col-12 col-md-6 col-xl-3">
+            <button type="button" class="launcher-stage-button is-active" data-stage-btn="1">
+              <span class="d-flex align-items-start gap-2">
+                <span class="launcher-stage-number">1</span>
+                <span>
+                  <span class="d-block fw-semibold">Select script</span>
+                  <span class="small text-muted">Review version, approval, and full contents.</span>
+                </span>
+              </span>
+            </button>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <button type="button" class="launcher-stage-button" data-stage-btn="2">
+              <span class="d-flex align-items-start gap-2">
+                <span class="launcher-stage-number">2</span>
+                <span>
+                  <span class="d-block fw-semibold">Select devices</span>
+                  <span class="small text-muted">Filter, paginate, and choose execution targets.</span>
+                </span>
+              </span>
+            </button>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <button type="button" class="launcher-stage-button" data-stage-btn="3">
+              <span class="d-flex align-items-start gap-2">
+                <span class="launcher-stage-number">3</span>
+                <span>
+                  <span class="d-block fw-semibold">Credentials</span>
+                  <span class="small text-muted">Set global or per-device access and test authorization.</span>
+                </span>
+              </span>
+            </button>
+          </div>
+          <div class="col-12 col-md-6 col-xl-3">
+            <button type="button" class="launcher-stage-button" data-stage-btn="4">
+              <span class="d-flex align-items-start gap-2">
+                <span class="launcher-stage-number">4</span>
+                <span>
+                  <span class="d-block fw-semibold">Execution</span>
+                  <span class="small text-muted">Run the script and inspect per-device progress and output.</span>
+                </span>
+              </span>
+            </button>
           </div>
         </div>
       </div>
     </div>
+
+    <section class="launcher-stage-panel is-active" data-stage-panel="1">
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <div>
+            <h2 class="h5 mb-0">Stage 1: Select the script</h2>
+            <div class="text-muted small">Choose an approved script and inspect the exact command body before continuing.</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-stage-nav="2">Next: Devices</button>
+        </div>
+        <div class="card-body">
+          <div class="row g-4">
+            <div class="col-12 col-xl-5">
+              <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                  <thead class="table-dark">
+                    <tr>
+                      <th>Script</th>
+                      <th>Version</th>
+                      <th>Approval</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scriptTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="col-12 col-xl-7">
+              <div class="border rounded-3 p-3 bg-light h-100">
+                <div class="d-flex flex-column flex-md-row justify-content-between align-items-start gap-3 mb-3">
+                  <div>
+                    <div class="text-uppercase text-muted small">Selected script</div>
+                    <div class="h5 mb-1" id="scriptDetailName">No script selected</div>
+                    <div class="small text-muted" id="scriptDetailMeta">Choose a script from the table to inspect its contents and approval state.</div>
+                  </div>
+                  <span class="badge text-bg-secondary" id="scriptApprovalBadge">Not selected</span>
+                </div>
+                <div class="row g-2 small mb-3">
+                  <div class="col-12 col-md-6"><div class="border rounded-3 bg-white p-2 h-100"><div class="text-uppercase text-muted small">Version</div><div class="fw-semibold" id="scriptVersionValue">-</div></div></div>
+                  <div class="col-12 col-md-6"><div class="border rounded-3 bg-white p-2 h-100"><div class="text-uppercase text-muted small">Wrapper</div><div class="fw-semibold" id="scriptWrapperValue">-</div></div></div>
+                  <div class="col-12 col-md-6"><div class="border rounded-3 bg-white p-2 h-100"><div class="text-uppercase text-muted small">Category</div><div class="fw-semibold" id="scriptCategoryValue">-</div></div></div>
+                  <div class="col-12 col-md-6"><div class="border rounded-3 bg-white p-2 h-100"><div class="text-uppercase text-muted small">Updated</div><div class="fw-semibold" id="scriptUpdatedValue">-</div></div></div>
+                </div>
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                  <div class="small fw-semibold">Script contents</div>
+                  <div class="small text-muted" id="scriptContentMeta">0 lines</div>
+                </div>
+                <pre class="launcher-terminal launcher-terminal--script mb-0" id="scriptPreviewOutput">(select a script to preview contents)</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="launcher-stage-panel" data-stage-panel="2">
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <div>
+            <h2 class="h5 mb-0">Stage 2: Select devices</h2>
+            <div class="text-muted small">Choose the devices to include in the run. Filtering is applied before pagination.</div>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-stage-nav="1">Back</button>
+            <button type="button" class="btn btn-primary btn-sm" data-stage-nav="3">Next: Credentials</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="row g-2 align-items-end mb-3">
+            <div class="col-12 col-lg-3">
+              <label class="form-label mb-1" for="deviceSearchInput">Search devices</label>
+              <input id="deviceSearchInput" type="search" class="form-control" placeholder="Search hostname, IP, site, manufacturer, or status">
+            </div>
+            <div class="col-6 col-lg-2">
+              <label class="form-label mb-1" for="deviceSelectionFilter">Selection</label>
+              <select id="deviceSelectionFilter" class="form-select">
+                <option value="">All devices</option>
+                <option value="selected">Selected only</option>
+                <option value="unselected">Not selected</option>
+              </select>
+            </div>
+            <div class="col-6 col-lg-2"><label class="form-label mb-1" for="deviceSiteFilter">Site</label><select id="deviceSiteFilter" class="form-select"><option value="">All sites</option></select></div>
+            <div class="col-6 col-lg-2"><label class="form-label mb-1" for="deviceManufacturerFilter">Manufacturer</label><select id="deviceManufacturerFilter" class="form-select"><option value="">All manufacturers</option></select></div>
+            <div class="col-6 col-lg-2">
+              <label class="form-label mb-1" for="deviceConnectivityFilter">Connectivity</label>
+              <select id="deviceConnectivityFilter" class="form-select">
+                <option value="">All states</option>
+                <option value="online">Online</option>
+                <option value="offline">Offline</option>
+                <option value="unknown">Unknown</option>
+              </select>
+            </div>
+            <div class="col-6 col-lg-1"><label class="form-label mb-1" for="devicePageSize">Rows</label><select id="devicePageSize" class="form-select"><option value="10" selected>10</option><option value="20">20</option><option value="50">50</option><option value="100">100</option></select></div>
+          </div>
+          <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-2">
+            <div class="small text-muted" id="deviceSelectionSummary">0 devices selected.</div>
+            <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="toggleVisibleDevicesBtn">Select visible page</button>
+          </div>
+          <div class="table-responsive">
+            <table class="table table-striped table-hover align-middle mb-0">
+              <thead class="table-dark">
+                <tr>
+                  <th style="width: 1%;">Select</th>
+                  <th>Status</th>
+                  <th>Hostname</th>
+                  <th>IP Address</th>
+                  <th>Manufacturer</th>
+                  <th>Site</th>
+                </tr>
+              </thead>
+              <tbody id="deviceTableBody"></tbody>
+            </table>
+          </div>
+          <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mt-3">
+            <div class="small text-muted" id="deviceTablePageInfo">Showing 0 devices</div>
+            <nav aria-label="Device selection pagination"><ul class="pagination pagination-sm mb-0" id="deviceTablePagination"></ul></nav>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="launcher-stage-panel" data-stage-panel="3">
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <div>
+            <h2 class="h5 mb-0">Stage 3: Credentials</h2>
+            <div class="text-muted small">Set a shared credential or define per-device exceptions, then run a dry-run authorization test.</div>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-stage-nav="2">Back</button>
+            <button type="button" class="btn btn-primary btn-sm" data-stage-nav="4">Next: Execution</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="row g-4">
+            <div class="col-12 col-xl-4">
+              <div class="border rounded-3 bg-light p-3 h-100">
+                <h3 class="h6 mb-3">Global credentials</h3>
+                <div class="mb-3"><label class="form-label" for="sshPortInput">SSH port</label><input type="number" class="form-control" id="sshPortInput" min="1" max="65535" value="22" {% if not script_execution_enabled %}disabled{% endif %}></div>
+                <div class="mb-3"><label class="form-label" for="sshUsernameInput">SSH username</label><input type="text" class="form-control" id="sshUsernameInput" maxlength="64" autocomplete="username" {% if not script_execution_enabled %}disabled{% endif %}><div class="form-text">Applied to all selected devices unless a device override is defined.</div></div>
+                <div class="mb-3"><label class="form-label" for="sshPasswordInput">SSH password</label><input type="password" class="form-control" id="sshPasswordInput" maxlength="128" autocomplete="current-password" {% if not script_execution_enabled %}disabled{% endif %}><div class="form-text">Leave blank to fall back to stored per-device credentials where available.</div></div>
+                <div class="mb-3 form-check"><input class="form-check-input" type="checkbox" id="saveSshCredentialsInput" {% if not script_execution_enabled %}disabled{% endif %}><label class="form-check-label" for="saveSshCredentialsInput">Save provided credentials back to device records</label></div>
+                <div class="d-grid gap-2"><button type="button" class="btn btn-outline-primary" id="testCredentialsBtn" {% if not script_execution_enabled %}disabled{% endif %}>Test authorization</button></div>
+                <div class="small text-muted mt-3" id="credentialTestSummary">No authorization test has been run yet.</div>
+              </div>
+            </div>
+            <div class="col-12 col-xl-8">
+              <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-2">
+                <div><h3 class="h6 mb-0">Selected device credentials</h3><div class="text-muted small">Override only the devices that need separate local credentials.</div></div>
+                <div class="small text-muted" id="credentialTableSummary">0 selected devices</div>
+              </div>
+              <div class="table-responsive">
+                <table class="table table-striped align-middle mb-0">
+                  <thead class="table-dark">
+                    <tr>
+                      <th>Device</th>
+                      <th>Effective source</th>
+                      <th>Override</th>
+                      <th>Username</th>
+                      <th>Password</th>
+                      <th>Authorization</th>
+                    </tr>
+                  </thead>
+                  <tbody id="credentialTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="launcher-stage-panel" data-stage-panel="4">
+      <div class="row g-4">
+        <div class="col-12 col-xl-4">
+          <div class="card shadow-sm h-100">
+            <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+              <div><h2 class="h5 mb-0">Stage 4: Execution</h2><div class="text-muted small">Choose the launch pattern and start the run.</div></div>
+              <button type="button" class="btn btn-outline-secondary btn-sm" data-stage-nav="3">Back</button>
+            </div>
+            <div class="card-body">
+              <div class="border rounded-3 bg-light p-3 mb-3"><div class="text-uppercase text-muted small">Execution plan</div><div class="fw-semibold mt-1" id="executionPlanSummary">Select a script and at least one device before launching.</div></div>
+              <div class="border rounded-3 bg-light p-3 mb-3">
+                <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                  <div>
+                    <div class="text-uppercase text-muted small">Approval workflow</div>
+                    <div class="fw-semibold mt-1" id="approvalWorkflowSummary">Approval is not required for the current run.</div>
+                  </div>
+                  <span class="badge text-bg-secondary" id="approvalWorkflowBadge">Not required</span>
+                </div>
+                <div class="small text-muted mb-3" id="approvalWorkflowDetails">
+                  Production runs may require review before the launcher submits them for execution.
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="approvalReviewerSearch">Administrator reviewer</label>
+                  <input type="search" class="form-control" id="approvalReviewerSearch" placeholder="Search admin user">
+                  <div class="list-group mt-2 d-none" id="approvalReviewerResults"></div>
+                  <div class="form-text" id="approvalReviewerSelected">No reviewer selected.</div>
+                </div>
+                <div class="mb-0">
+                  <label class="form-label" for="approvalMessage">Approval message</label>
+                  <textarea class="form-control" id="approvalMessage" rows="3" placeholder="Add context for the reviewer"></textarea>
+                  <div class="form-text" id="approvalMessageHelp">Optional. This message is included with approval requests.</div>
+                </div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label d-block mb-2">Launch pattern</label>
+                <div class="form-check mb-2"><input class="form-check-input" type="radio" name="executionConcurrency" id="concurrencyAll" value="all-at-once" checked><label class="form-check-label" for="concurrencyAll">All at once</label></div>
+                <div class="form-check mb-2"><input class="form-check-input" type="radio" name="executionConcurrency" id="concurrencySingle" value="one-at-a-time"><label class="form-check-label" for="concurrencySingle">One at a time</label></div>
+                <div class="form-check"><input class="form-check-input" type="radio" name="executionConcurrency" id="concurrencyLimited" value="x-at-a-time"><label class="form-check-label" for="concurrencyLimited">X at a time</label></div>
+                <div class="mt-2"><label class="form-label small mb-1" for="concurrencyLimitInput">Parallel device limit</label><input type="number" class="form-control" id="concurrencyLimitInput" min="1" max="100" value="3" disabled></div>
+              </div>
+              <div class="launcher-schedule-placeholder mb-3">
+                <div class="d-flex justify-content-between align-items-center gap-2 mb-2"><div class="fw-semibold">Scheduled launch</div><span class="badge text-bg-dark"><i class="bi bi-lock-fill me-1" aria-hidden="true"></i>In development</span></div>
+                <label class="form-label small mb-1" for="scheduledLaunchInput">Scheduled time</label>
+                <input type="datetime-local" class="form-control" id="scheduledLaunchInput" disabled>
+                <div class="form-text">Preview only. This scheduling control is not active yet.</div>
+              </div>
+              <div class="d-grid gap-2"><button type="button" class="btn btn-primary" id="executeScriptBtn" {% if not script_execution_enabled %}disabled{% endif %}>Execute script</button></div>
+              <div class="d-flex justify-content-between align-items-center gap-2 mt-3"><div class="small text-muted" id="executionSummary">No execution yet.</div><span class="badge text-bg-secondary" id="executionResultBadge">Idle</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-xl-8">
+          <div class="card shadow-sm h-100">
+            <div class="card-header bg-light d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+              <div><h2 class="h5 mb-0">Live execution output</h2><div class="text-muted small">The terminal pane scrolls internally so you can inspect historical output without scrolling the full page.</div></div>
+              <div class="d-flex flex-wrap gap-2">
+                <select class="form-select form-select-sm" id="outputDeviceFilter" style="min-width: 220px;"><option value="all">All devices</option></select>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="copyOutputBtn">Copy output</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="downloadOutputBtn">Download output</button>
+              </div>
+            </div>
+            <div class="card-body"><pre class="launcher-terminal mb-0" id="executionTerminalOutput">(no output yet)</pre></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm mt-4">
+        <div class="card-header bg-light d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
+          <div><h2 class="h5 mb-0">Device progress</h2><div class="text-muted small">Click a device to reveal its own terminal-style output and result details.</div></div>
+          <div class="small text-muted" id="progressTableSummary">0 devices selected</div>
+        </div>
+        <div class="card-body">
+          <div class="table-responsive">
+            <table class="table table-striped table-hover align-middle mb-0">
+              <thead class="table-dark">
+                <tr>
+                  <th>Device</th>
+                  <th>Status</th>
+                  <th>Site</th>
+                  <th>Credentials</th>
+                  <th>Last update</th>
+                  <th class="text-end">View</th>
+                </tr>
+              </thead>
+              <tbody id="progressTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
   <script nonce="{{ csp_nonce }}">
-    (() => {
-      const scripts = {{ launcher_scripts|tojson }};
-      const scriptMap = new Map(scripts.map((item) => [String(item.id), item]));
-      const csrfToken = document.getElementById("csrfToken")?.value || "";
-      const statusEndpoint = "{{ url_for('main.script_launcher_status') }}";
-      const executeEndpoint = "{{ url_for('main.script_launcher_execute') }}";
-      const modeEndpoint = "{{ url_for('main.script_launcher_mode') }}";
-      const runtimeState = {{ launcher_runtime_state|tojson }};
-      const scriptExecutionEnabled = {{ "true" if script_execution_enabled else "false" }};
-      const canToggleMode = {{ "true" if launcher_can_toggle_mode else "false" }} && scriptExecutionEnabled;
-
-      const scriptSelect = document.getElementById("scriptSelect");
-      const scriptMetaText = document.getElementById("scriptMetaText");
-      const scriptPreviewOutput = document.getElementById("scriptPreviewOutput");
-      const executeBtn = document.getElementById("executeScriptBtn");
-      const deviceSearchInput = document.getElementById("deviceSearchInput");
-      const toggleAllDevicesBtn = document.getElementById("toggleAllDevicesBtn");
-      const deviceCheckboxes = Array.from(document.querySelectorAll(".device-checkbox"));
-      const sshPortInput = document.getElementById("sshPortInput");
-      const sshUsernameInput = document.getElementById("sshUsernameInput");
-      const sshPasswordInput = document.getElementById("sshPasswordInput");
-      const saveSshCredentialsInput = document.getElementById("saveSshCredentialsInput");
-      const refreshRuntimeBtn = document.getElementById("refreshRuntimeBtn");
-      const executionModeBadge = document.getElementById("executionModeBadge");
-      const toggleModeBtn = document.getElementById("toggleModeBtn");
-
-      const dockerStatusBadge = document.getElementById("dockerStatusBadge");
-      const dockerStatusMessage = document.getElementById("dockerStatusMessage");
-      const executionStateText = document.getElementById("executionStateText");
-      const executionStateDetail = document.getElementById("executionStateDetail");
-      const executionProgressBar = document.getElementById("executionProgressBar");
-      const runtimeUpdatedAt = document.getElementById("runtimeUpdatedAt");
-
-      const executionSummary = document.getElementById("executionSummary");
-      const executionResultBadge = document.getElementById("executionResultBadge");
-      const executionError = document.getElementById("executionError");
-      const executionStdout = document.getElementById("executionStdout");
-      const executionStderr = document.getElementById("executionStderr");
-
-      let selectingAll = false;
-      let currentExecutionId = null;
-
-      const showError = (message) => {
-        executionError.className = "alert alert-danger mt-3";
-        executionError.textContent = message;
-      };
-
-      const clearError = () => {
-        executionError.className = "mt-3 d-none";
-        executionError.textContent = "";
-      };
-
-      const appendExecutionOutput = (streamName, line, executionId = null) => {
-        if (executionId) {
-          if (currentExecutionId && executionId !== currentExecutionId) {
-            return;
-          }
-          if (!currentExecutionId) {
-            currentExecutionId = executionId;
-          }
-        }
-        const target = streamName === "stderr" ? executionStderr : executionStdout;
-        if (target.textContent === "(running)" || target.textContent === "(empty)") {
-          target.textContent = "";
-        }
-        target.textContent = target.textContent ? `${target.textContent}\n${line}` : line;
-        target.scrollTop = target.scrollHeight;
-      };
-
-      const updateScriptMeta = () => {
-        const selected = scriptMap.get(scriptSelect?.value || "");
-        if (!selected) {
-          scriptMetaText.textContent = "Only enabled scripts approved by an administrator can run.";
-          if (scriptPreviewOutput) {
-            scriptPreviewOutput.textContent = "(select a script to preview commands)";
-          }
-          return;
-        }
-        const review = String(selected.review_status || "draft").replaceAll("_", " ");
-        const status = selected.approved_for_execution ? "ready" : "not executable";
-        const wrapperName = String(selected.wrapper_name || "cisco");
-        scriptMetaText.textContent = `Selected ${selected.name} v${selected.version}. Review: ${review}. State: ${status}. Wrapper: ${wrapperName}.`;
-        if (scriptPreviewOutput) {
-          const commands = String(selected.commands_preview || "").trim();
-          scriptPreviewOutput.textContent = commands || "(script has no commands)";
-        }
-      };
-
-      const refreshDeviceSelectionState = () => {
-        deviceCheckboxes.forEach((checkbox) => {
-          const selectable = scriptExecutionEnabled;
-          checkbox.disabled = !selectable;
-          if (!selectable) {
-            checkbox.checked = false;
-          }
-        });
-      };
-
-      const setExecutionResultState = (state, detail = "") => {
-        if (state === "running") {
-          executionResultBadge.className = "badge text-bg-primary";
-          executionResultBadge.textContent = "Running";
-          executionSummary.textContent = detail || "Execution running...";
-          return;
-        }
-        if (state === "success") {
-          executionResultBadge.className = "badge text-bg-success";
-          executionResultBadge.textContent = "Completed";
-          executionSummary.textContent = detail || "Execution completed.";
-          return;
-        }
-        if (state === "failed") {
-          executionResultBadge.className = "badge text-bg-danger";
-          executionResultBadge.textContent = "Failed";
-          executionSummary.textContent = detail || "Execution failed.";
-          return;
-        }
-        executionResultBadge.className = "badge text-bg-secondary";
-        executionResultBadge.textContent = "Idle";
-        executionSummary.textContent = detail || "No execution yet.";
-      };
-
-      const updateRuntimeStatusBar = (state) => {
-        const connected = state?.docker_connected;
-        if (connected === true) {
-          dockerStatusBadge.className = "badge text-bg-success";
-          dockerStatusBadge.textContent = "Connected";
-        } else if (connected === false) {
-          dockerStatusBadge.className = "badge text-bg-danger";
-          dockerStatusBadge.textContent = "Disconnected";
-        } else {
-          dockerStatusBadge.className = "badge text-bg-secondary";
-          dockerStatusBadge.textContent = "Unknown";
-        }
-        dockerStatusMessage.textContent = String(state?.docker_message || "Not checked.");
-
-        const executionMode = String(state?.execution_mode || "dry-run").toLowerCase();
-        const isDryRunMode = executionMode !== "production";
-        if (executionModeBadge) {
-          executionModeBadge.className = `badge align-self-center ${isDryRunMode ? "text-bg-warning" : "text-bg-success"}`;
-          executionModeBadge.textContent = `Mode: ${isDryRunMode ? "Dry-run" : "Production"}`;
-        }
-        if (toggleModeBtn) {
-          toggleModeBtn.className = `btn btn-sm ${isDryRunMode ? "btn-outline-warning" : "btn-outline-success"}`;
-          toggleModeBtn.textContent = isDryRunMode ? "Switch to production" : "Switch to dry-run";
-          toggleModeBtn.disabled = !canToggleMode;
-        }
-
-        const executionState = String(state?.execution_state || "idle");
-        const executionId = state?.execution_id ? ` (${state.execution_id})` : "";
-        if (state?.execution_id) {
-          currentExecutionId = String(state.execution_id);
-        }
-        if (executionState === "running") {
-          executionStateText.textContent = `Running${executionId}`;
-          executionStateDetail.textContent = `Script: ${state?.execution_script_name || "unknown"}`;
-          executionProgressBar.className = "progress-bar progress-bar-striped progress-bar-animated bg-primary";
-          executionProgressBar.style.width = "55%";
-          executionProgressBar.setAttribute("aria-valuenow", "55");
-        } else if (executionState === "completed") {
-          executionStateText.textContent = `Completed${executionId}`;
-          executionStateDetail.textContent = `Script: ${state?.execution_script_name || "unknown"}`;
-          executionProgressBar.className = "progress-bar bg-success";
-          executionProgressBar.style.width = "100%";
-          executionProgressBar.setAttribute("aria-valuenow", "100");
-        } else if (executionState === "failed") {
-          executionStateText.textContent = `Failed${executionId}`;
-          executionStateDetail.textContent = `Script: ${state?.execution_script_name || "unknown"}`;
-          executionProgressBar.className = "progress-bar bg-danger";
-          executionProgressBar.style.width = "100%";
-          executionProgressBar.setAttribute("aria-valuenow", "100");
-        } else {
-          executionStateText.textContent = "Idle";
-          executionStateDetail.textContent = "No active execution.";
-          executionProgressBar.className = "progress-bar";
-          executionProgressBar.style.width = "0%";
-          executionProgressBar.setAttribute("aria-valuenow", "0");
-        }
-
-        runtimeUpdatedAt.textContent = `Updated: ${state?.updated_at || "-"}`;
-      };
-
-      const getSelectedDeviceIds = () =>
-        deviceCheckboxes
-          .filter((item) => item.checked && !item.disabled)
-          .map((item) => Number(item.value))
-          .filter((value) => Number.isInteger(value) && value > 0);
-
-      const setBusy = (busy) => {
-        executeBtn.disabled = busy;
-        executeBtn.textContent = busy ? "Executing..." : "Execute script";
-      };
-
-      const refreshRuntimeStatus = async (refresh = false) => {
-        const url = refresh ? `${statusEndpoint}?refresh=1` : statusEndpoint;
-        const response = await fetch(url, { headers: { Accept: "application/json" } });
-        const data = await response.json();
-        if (!response.ok || !data.ok) {
-          throw new Error(data.error || "Failed to load runtime status.");
-        }
-        Object.assign(runtimeState, data.status || {});
-        updateRuntimeStatusBar(runtimeState);
-      };
-
-      const executeScript = async () => {
-        clearError();
-        const selectedScriptId = Number(scriptSelect?.value || 0);
-        if (!selectedScriptId) {
-          showError("Select a script before executing.");
-          return;
-        }
-        const selectedScript = scriptMap.get(String(selectedScriptId));
-        if (!selectedScript || !selectedScript.approved_for_execution) {
-          showError("Selected script is not authorized for execution.");
-          return;
-        }
-        const deviceIds = getSelectedDeviceIds();
-        if (!deviceIds.length) {
-          showError("Select at least one device.");
-          return;
-        }
-        const sshPort = Number(sshPortInput?.value || 22);
-        if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
-          showError("SSH port must be between 1 and 65535.");
-          return;
-        }
-        const sshUsername = String(sshUsernameInput?.value || "").trim();
-        const sshPassword = String(sshPasswordInput?.value || "");
-        const saveSshCredentials = Boolean(saveSshCredentialsInput?.checked);
-        if (saveSshCredentials && !sshUsername && !sshPassword) {
-          showError("Provide an SSH username or password before saving credentials.");
-          return;
-        }
-
-        setBusy(true);
-        currentExecutionId = null;
-        setExecutionResultState("running", `Running ${selectedScript.name} against ${deviceIds.length} device(s)...`);
-        executionStdout.textContent = "(running)";
-        executionStderr.textContent = "(running)";
-
-        try {
-          const response = await fetch(executeEndpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-CSRFToken": csrfToken,
-            },
-              body: JSON.stringify({
-                script_id: selectedScriptId,
-                device_ids: deviceIds,
-                ssh_port: sshPort,
-                ssh_username: sshUsername,
-                ssh_password: sshPassword,
-                save_ssh_credentials: saveSshCredentials,
-              }),
-            });
-            const data = await response.json();
-            currentExecutionId = String(data.execution_id || "");
-            const hasLiveStdout = Boolean(
-              String(executionStdout.textContent || "").trim()
-            ) && executionStdout.textContent !== "(running)" && executionStdout.textContent !== "(empty)";
-            const hasLiveStderr = Boolean(
-              String(executionStderr.textContent || "").trim()
-            ) && executionStderr.textContent !== "(running)" && executionStderr.textContent !== "(empty)";
-            if (!hasLiveStdout) {
-              executionStdout.textContent = data.stdout || "(empty)";
-            }
-            if (!hasLiveStderr) {
-              executionStderr.textContent = data.stderr || "(empty)";
-            }
-            if (!response.ok || !data.ok) {
-              setExecutionResultState(
-                "failed",
-                `Execution ${String(data.execution_id || "request")} failed.`
-              );
-              throw new Error(data.error || "Execution failed.");
-            }
-            const credentialNote =
-              Number(data.updated_credentials || 0) > 0
-                ? ` Credentials updated on ${Number(data.updated_credentials)} device(s).`
-                : "";
-            setExecutionResultState(
-              "success",
-              `Execution ${data.execution_id} completed with exit code ${String(data.exit_code ?? "n/a")}.${credentialNote}`
-            );
-          } catch (error) {
-            const message = error instanceof Error ? error.message : "Execution failed.";
-            if (executionStdout.textContent === "(running)") {
-              executionStdout.textContent = "(empty)";
-            }
-            if (executionStderr.textContent === "(running)") {
-              executionStderr.textContent = "(empty)";
-            }
-            if (executionResultBadge.textContent !== "Failed") {
-              setExecutionResultState("failed", "Execution failed.");
-            }
-            showError(message);
-          } finally {
-          setBusy(false);
-          try {
-            await refreshRuntimeStatus(false);
-          } catch (_ignored) {
-            // no-op; status errors are shown only on manual refresh.
-          }
-        }
-      };
-
-      const toggleExecutionMode = async () => {
-        if (!canToggleMode) {
-          showError("Administrator access required to change execution mode.");
-          return;
-        }
-        clearError();
-        const isDryRunMode = String(runtimeState?.execution_mode || "dry-run").toLowerCase() !== "production";
-        const targetMode = isDryRunMode ? "production" : "dry-run";
-        if (toggleModeBtn) {
-          toggleModeBtn.disabled = true;
-          toggleModeBtn.textContent = "Updating...";
-        }
-        try {
-          const response = await fetch(modeEndpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-CSRFToken": csrfToken,
-            },
-            body: JSON.stringify({ mode: targetMode }),
-          });
-          const data = await response.json();
-          if (!response.ok || !data.ok) {
-            throw new Error(data.error || "Failed to update execution mode.");
-          }
-          const nextState = data.status || {};
-          Object.assign(runtimeState, nextState);
-          updateRuntimeStatusBar(runtimeState);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Failed to update execution mode.";
-          showError(message);
-        } finally {
-          if (toggleModeBtn) {
-            toggleModeBtn.disabled = !canToggleMode;
-          }
-          updateRuntimeStatusBar(runtimeState);
-        }
-      };
-
-      if (deviceSearchInput) {
-        deviceSearchInput.addEventListener("input", () => {
-          const query = deviceSearchInput.value.trim().toLowerCase();
-          deviceCheckboxes.forEach((input) => {
-            const search = String(input.getAttribute("data-search") || "");
-            const row = input.closest(".launcher-device-item");
-            if (!row) return;
-            row.classList.toggle("d-none", Boolean(query) && !search.includes(query));
-          });
-        });
-      }
-
-      if (toggleAllDevicesBtn) {
-        toggleAllDevicesBtn.addEventListener("click", () => {
-          selectingAll = !selectingAll;
-          deviceCheckboxes.forEach((item) => {
-            if (!item.disabled && !item.closest(".d-none")) {
-              item.checked = selectingAll;
-            }
-          });
-          toggleAllDevicesBtn.textContent = selectingAll ? "Clear visible" : "Select visible";
-        });
-      }
-
-      scriptSelect?.addEventListener("change", updateScriptMeta);
-      executeBtn?.addEventListener("click", executeScript);
-      toggleModeBtn?.addEventListener("click", toggleExecutionMode);
-      refreshRuntimeBtn?.addEventListener("click", async () => {
-        try {
-          await refreshRuntimeStatus(true);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Runtime refresh failed.";
-          showError(message);
-        }
-      });
-
-      updateScriptMeta();
-      refreshDeviceSelectionState();
-      updateRuntimeStatusBar(runtimeState || {});
-      refreshRuntimeStatus(true).catch(() => null);
-
-      if (window.io) {
-        const socket = io();
-        socket.on("script_execution_status", (payload) => {
-          Object.assign(runtimeState, payload || {});
-          updateRuntimeStatusBar(runtimeState);
-        });
-        socket.on("script_execution_output", (payload) => {
-          const streamName = String(payload?.stream || "stdout").toLowerCase();
-          const line = String(payload?.line || "");
-          const executionId = payload?.execution_id ? String(payload.execution_id) : null;
-          if (!line) {
-            return;
-          }
-          appendExecutionOutput(streamName === "stderr" ? "stderr" : "stdout", line, executionId);
-        });
-      }
-    })();
+    window.YAAR_SCRIPT_LAUNCHER_CONFIG = {{ {
+      "scripts": launcher_scripts,
+      "devices": launcher_devices,
+      "runtimeState": launcher_runtime_state,
+      "scriptExecutionEnabled": script_execution_enabled,
+      "currentUserIsAdmin": current_user.is_authenticated and current_user.is_admin,
+      "canToggleMode": launcher_can_toggle_mode,
+      "approversEndpoint": url_for('main.list_script_approvers'),
+      "statusEndpoint": url_for('main.script_launcher_status'),
+      "executeEndpoint": url_for('main.script_launcher_execute'),
+      "testCredentialsEndpoint": url_for('main.script_launcher_test_credentials'),
+      "modeEndpoint": url_for('main.script_launcher_mode'),
+      "approvalDecisionEndpointTemplate": url_for('main.history_execution_approval_decision', execution_row_id=0),
+      "approvalQueueStorageKey": "yaar.scriptLauncherExecutionApprovals",
+      "csrfToken": csrf_token(),
+    }|tojson }};
   </script>
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.2/dist/socket.io.min.js" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='JS/script_launcher.js') }}"></script>
 {% endblock %}

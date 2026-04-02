@@ -17,7 +17,66 @@
         </div>
         <div class="text-muted small">Sites tracked: <span id="site-count">{{ site_count }}</span></div>
       </div>
-      <div class="site-highlights-grid" id="site-highlights"></div>
+      <div class="site-highlights-grid">
+        {% if site_backup_overview.site_rows %}
+          <article class="site-highlight-card site-highlight-card--backup">
+            <div class="site-highlight-head">
+              <span class="site-highlight-icon"><i class="bi bi-archive"></i></span>
+              <div class="site-highlight-label">Backup Snapshot</div>
+            </div>
+            <div class="site-backup-highlight">
+              <div class="site-backup-highlight-visual" aria-hidden="true">
+                <svg viewBox="0 0 120 120">
+                  <g transform="rotate(140 60 60)">
+                    {% for ring in site_backup_overview.rings %}
+                      <circle
+                        class="backup-overview-track"
+                        cx="60"
+                        cy="60"
+                        r="{{ ring.radius }}"
+                        stroke-width="{{ ring.stroke_width }}"
+                        stroke-dasharray="{{ ring.track_dasharray }}"
+                      ></circle>
+                    {% endfor %}
+                    {% for ring in site_backup_overview.rings %}
+                      <circle
+                        class="backup-overview-progress"
+                        cx="60"
+                        cy="60"
+                        r="{{ ring.radius }}"
+                        stroke="{{ ring.stroke }}"
+                        stroke-width="{{ ring.stroke_width }}"
+                        stroke-dasharray="{{ ring.progress_dasharray }}"
+                      ></circle>
+                    {% endfor %}
+                  </g>
+                </svg>
+              </div>
+              <div class="site-backup-highlight-copy">
+                <div class="site-highlight-value">{{ site_backup_overview.center_label }}</div>
+                <div class="site-backup-highlight-meta">{{ site_backup_overview.backed_up_device_count }}/{{ site_backup_overview.device_count }} devices backed up</div>
+                <div class="site-highlight-list mt-2">
+                  <span class="site-highlight-pill">Groups {{ site_backup_overview.site_rows|length }}</span>
+                  <span class="site-highlight-pill">Gaps {{ site_backup_overview.device_count - site_backup_overview.backed_up_device_count }}</span>
+                </div>
+                <div class="site-backup-legend mt-2" aria-label="Backup snapshot legend">
+                  {% for site_row in site_backup_overview.site_rows %}
+                    <div class="site-backup-legend-item" title="{{ site_row.name }}">
+                      <span
+                        class="site-backup-legend-swatch"
+                        style="background-color: {{ site_row.swatch }};"
+                        aria-hidden="true"
+                      ></span>
+                      <span class="site-backup-legend-text">{{ site_row.name }}</span>
+                    </div>
+                  {% endfor %}
+                </div>
+              </div>
+            </div>
+          </article>
+        {% endif %}
+        <div id="site-highlights" class="site-highlights-fragment"></div>
+      </div>
     </section>
 
     <section class="dashboard-section">

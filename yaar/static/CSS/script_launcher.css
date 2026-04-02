@@ -1,0 +1,164 @@
+.launcher-stage-button {
+  width: 100%;
+  text-align: left;
+  border: 1px solid #dfe3e8;
+  border-radius: 14px;
+  background: #f8f9fb;
+  padding: 0.9rem 1rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.launcher-stage-button:hover:not(:disabled) {
+  border-color: #94a3b8;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+
+.launcher-stage-button.is-active {
+  border-color: #0d6efd;
+  background: #eef4ff;
+  box-shadow: 0 10px 24px rgba(13, 110, 253, 0.14);
+}
+
+.launcher-stage-button:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.launcher-stage-number {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #212529;
+  color: #fff;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.launcher-stage-button.is-active .launcher-stage-number {
+  background: #0d6efd;
+}
+
+.launcher-stage-panel {
+  display: none;
+}
+
+.launcher-stage-panel.is-active {
+  display: block;
+}
+
+.launcher-script-row {
+  cursor: pointer;
+}
+
+.launcher-script-row.is-selected {
+  background: #eef4ff;
+}
+
+.launcher-terminal {
+  background: #0f172a;
+  color: #d6f8d2;
+  border: 1px solid #1e293b;
+  border-radius: 12px;
+  padding: 1rem;
+  min-height: 20rem;
+  max-height: 20rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: Consolas, "Liberation Mono", Menlo, Monaco, monospace;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.launcher-terminal--script {
+  min-height: 24rem;
+  max-height: 24rem;
+}
+
+.launcher-terminal--detail {
+  min-height: 14rem;
+  max-height: 14rem;
+  margin-top: 0.75rem;
+}
+
+.launcher-device-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 500;
+}
+
+.launcher-device-status-dot {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 999px;
+  display: inline-block;
+  flex: 0 0 auto;
+}
+
+.launcher-device-status-dot.is-online {
+  background: #198754;
+  box-shadow: 0 0 0 4px rgba(25, 135, 84, 0.16);
+}
+
+.launcher-device-status-dot.is-offline {
+  background: #dc3545;
+  box-shadow: 0 0 0 4px rgba(220, 53, 69, 0.16);
+}
+
+.launcher-device-status-dot.is-unknown {
+  background: #6c757d;
+  box-shadow: 0 0 0 4px rgba(108, 117, 125, 0.16);
+}
+
+.launcher-schedule-placeholder {
+  border: 1px dashed #94a3b8;
+  border-radius: 12px;
+  background: #f8fafc;
+  padding: 1rem;
+}
+
+.launcher-progress-row {
+  cursor: pointer;
+}
+
+.launcher-progress-row.is-expanded {
+  background: #f8f9fb;
+}
+
+.launcher-progress-detail {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  padding: 1rem;
+}
+
+.launcher-stat-card {
+  border: 1px solid #dfe3e8;
+  border-radius: 12px;
+  background: #f8f9fb;
+  padding: 0.9rem 1rem;
+  height: 100%;
+}
+
+.launcher-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid #dfe3e8;
+  border-radius: 999px;
+  padding: 0.3rem 0.7rem;
+  background: #fff;
+  font-size: 0.82rem;
+}
+
+@media (max-width: 991.98px) {
+  .launcher-terminal,
+  .launcher-terminal--script {
+    min-height: 16rem;
+    max-height: 16rem;
+  }
+}

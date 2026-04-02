@@ -20,6 +20,8 @@ usmNoPrivProtocol = None
 usmDESPrivProtocol = None
 usmAesCfb128Protocol = None
 getCmd = None
+bulkCmd = None
+bulkWalkCmd = None
 nextCmd = None
 walkCmd = None
 _USING_GET_CMD = False
@@ -38,6 +40,7 @@ _BASE_MIBS = [
     "SNMPv2-MIB",
 ]
 _MIB_LOAD_FAILURES: set[str] = set()
+_SNMP_BULK_MAX_REPETITIONS = 25
 
 _NUMERIC_OID_RE = re.compile(r"^\d+(?:\.\d+)*$")
 _SNMP_CORE_SYMBOLS = (
@@ -61,6 +64,8 @@ _SNMP_IMPORT_VARIANTS = (
         False,
         {
             "getCmd": "getCmd",
+            "bulkCmd": "bulkCmd",
+            "bulkWalkCmd": None,
             "nextCmd": "nextCmd",
             "walkCmd": "nextCmd",
         },
@@ -70,6 +75,8 @@ _SNMP_IMPORT_VARIANTS = (
         True,
         {
             "getCmd": "get_cmd",
+            "bulkCmd": "bulk_cmd",
+            "bulkWalkCmd": "bulk_walk_cmd",
             "nextCmd": None,
             "walkCmd": "walk_cmd",
         },
@@ -944,24 +951,45 @@ def walk_snmp_data(
     mib_errors: list[str] = []
     max_oids = max_oids or None
     mib_view = _get_mib_view(mib_dir, mib_modules) if include_display else None
+    use_bulk_walk = (
+        (
+            (_USING_GET_CMD and bulkWalkCmd is not None)
+            or (not _USING_GET_CMD and bulkCmd is not None)
+        )
+        and (snmp_version or "2c").strip().lower() not in {"1", "v1", "snmpv1"}
+    )
 
     def _finalize_display() -> dict[str, str]:
         return dict(display_data)
 
     async def _walk_async() -> tuple[bool, dict[str, str], str | None, dict[str, str]]:
         for root in roots:
-            if walkCmd is None:
+            if walkCmd is None and not use_bulk_walk:
                 return False, data, "SNMP walk is not available.", display_data
             object_type = ObjectType(ObjectIdentity(root))
-            walker = walkCmd(
-                SnmpEngine(),
-                security,
-                await _make_transport_target_async(host, port, timeout, retries),
-                ContextData(),
-                object_type,
-                lexicographicMode=False,
-                ignoreNonIncreasingOid=True,
-            )
+            transport_target = await _make_transport_target_async(host, port, timeout, retries)
+            if use_bulk_walk:
+                walker = bulkWalkCmd(
+                    SnmpEngine(),
+                    security,
+                    transport_target,
+                    ContextData(),
+                    0,
+                    _SNMP_BULK_MAX_REPETITIONS,
+                    object_type,
+                    lexicographicMode=False,
+                    ignoreNonIncreasingOid=True,
+                )
+            else:
+                walker = walkCmd(
+                    SnmpEngine(),
+                    security,
+                    transport_target,
+                    ContextData(),
+                    object_type,
+                    lexicographicMode=False,
+                    ignoreNonIncreasingOid=True,
+                )
             async for error_indication, error_status, error_index, var_binds in walker:
                 if error_indication:
                     logger.warning("SNMP walk error: %s", error_indication)
@@ -989,18 +1017,32 @@ def walk_snmp_data(
         return _run_coroutine(_walk_async())
 
     for root in roots:
-        if nextCmd is None:
+        if nextCmd is None and not use_bulk_walk:
             return False, data, "SNMP walk is not available.", display_data
         object_types = [ObjectType(ObjectIdentity(root))]
-        result = nextCmd(
-            SnmpEngine(),
-            security,
-            _make_transport_target(host, port, timeout, retries),
-            ContextData(),
-            *object_types,
-            lexicographicMode=False,
-            ignoreNonIncreasingOid=True,
-        )
+        transport_target = _make_transport_target(host, port, timeout, retries)
+        if use_bulk_walk:
+            result = bulkCmd(
+                SnmpEngine(),
+                security,
+                transport_target,
+                ContextData(),
+                0,
+                _SNMP_BULK_MAX_REPETITIONS,
+                *object_types,
+                lexicographicMode=False,
+                ignoreNonIncreasingOid=True,
+            )
+        else:
+            result = nextCmd(
+                SnmpEngine(),
+                security,
+                transport_target,
+                ContextData(),
+                *object_types,
+                lexicographicMode=False,
+                ignoreNonIncreasingOid=True,
+            )
 
         for error_indication, error_status, error_index, var_binds in result:
             if error_indication:

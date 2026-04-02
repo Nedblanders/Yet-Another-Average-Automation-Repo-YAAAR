@@ -19,10 +19,12 @@ from yaar.models.device_interface_neighbor import DeviceInterfaceNeighbor
 from yaar.models.device_interface_sample import DeviceInterfaceSample
 from yaar.models.device_route import DeviceRoute
 from yaar.models.device_change import DeviceChange
+from yaar.models.device_config_backup import DeviceConfigBackup
 from yaar.models.poll_job import PollJob
 from yaar.models.poll_job_run import PollJobRun
-from yaar.models.poller_state import PollerState
 from yaar.models.poller_command import PollerCommand
+from yaar.models.poller_node import PollerNode
+from yaar.models.poller_lease import PollerLease
 from yaar.models.secret_store import SecretStore
 from yaar.models.ssh_host_key import SshHostKey
 from yaar.models.audit_event import AuditEvent
@@ -56,10 +58,12 @@ __all__ = [
     "DeviceInterfaceSample",
     "DeviceRoute",
     "DeviceChange",
+    "DeviceConfigBackup",
     "PollJob",
     "PollJobRun",
-    "PollerState",
     "PollerCommand",
+    "PollerNode",
+    "PollerLease",
     "SecretStore",
     "SshHostKey",
     "AuditEvent",

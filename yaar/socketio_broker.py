@@ -11,6 +11,25 @@ except ImportError:  # pragma: no cover - dependency check at runtime
 logger = logging.getLogger(__name__)
 
 
+def is_redis_broker_unreachable(error_message: str) -> bool:
+    message = (error_message or "").lower()
+    if "redis broker health check failed" not in message:
+        return False
+    return any(
+        marker in message
+        for marker in (
+            "timeout",
+            "timed out",
+            "connection refused",
+            "no route to host",
+            "name or service not known",
+            "temporary failure in name resolution",
+            "cannot assign requested address",
+            "network is unreachable",
+        )
+    )
+
+
 def _redact_queue_url(url: str | None) -> str | None:
     if not url:
         return None

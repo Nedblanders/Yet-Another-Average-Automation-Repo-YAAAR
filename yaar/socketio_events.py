@@ -18,7 +18,12 @@ _LOG_TAIL_MAX_LINES = 400
 _LOG_TAIL_MAX_BYTES = 256 * 1024
 
 
-def emit_dashboard_update(source: str | None = None, min_interval: float = 5.0) -> None:
+def emit_dashboard_update(
+    source: str | None = None,
+    min_interval: float = 5.0,
+    *,
+    device_id: int | None = None,
+) -> None:
     global _last_dashboard_emit
     now = time.time()
     with _dashboard_emit_lock:
@@ -29,6 +34,8 @@ def emit_dashboard_update(source: str | None = None, min_interval: float = 5.0) 
         "source": source or "poll",
         "timestamp": datetime.utcnow().isoformat() + "Z",
     }
+    if device_id is not None:
+        payload["device_id"] = int(device_id)
     socketio.emit("dashboard_update", payload)
     logger.debug("Emitted dashboard_update (%s).", payload["source"])
 
@@ -99,7 +106,7 @@ def emit_device_update(device_id: int, source: str | None = None) -> None:
     }
     socketio.emit("device_update", payload, room=_device_room(device_id))
     logger.debug("Emitted device_update for device %s (%s).", device_id, payload["source"])
-    emit_dashboard_update(source=payload["source"])
+    emit_dashboard_update(source=payload["source"], device_id=device_id)
 
 
 def _device_room(device_id: int) -> str:

@@ -1,0 +1,21 @@
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /sandbox
+
+COPY requirements-sandbox.txt /sandbox/requirements-sandbox.txt
+RUN python -m pip install --upgrade pip \
+    && python -m pip install -r /sandbox/requirements-sandbox.txt \
+    && rm -f /sandbox/requirements-sandbox.txt
+
+COPY yaar/docker_sandbox_runner.py /sandbox/docker_sandbox_runner.py
+
+RUN useradd --create-home --shell /usr/sbin/nologin sandbox \
+    && chown -R sandbox:sandbox /sandbox
+
+USER sandbox
+
+ENTRYPOINT ["python", "-u", "/sandbox/docker_sandbox_runner.py"]

@@ -1552,6 +1552,9 @@ def _format_age_seconds(raw_seconds: object) -> str:
 def _build_system_errors() -> list[dict[str, object]]:
     now_utc = datetime.utcnow()
     try:
+        from yaar.routes.settings import _build_poller_status
+
+        poller_status = _build_poller_status()
         scraper_status = get_polling_status()
     except Exception as exc:
         return [
@@ -1564,6 +1567,8 @@ def _build_system_errors() -> list[dict[str, object]]:
             }
         ]
 
+    runtime_status = str(poller_status.get("poller_runtime_status") or "Unknown")
+    runtime_detail = str(poller_status.get("poller_runtime_status_detail") or "").strip()
     ping_loop_running = bool(scraper_status.get("ping_loop_running"))
     snmp_loop_running = bool(scraper_status.get("snmp_loop_running"))
     queued_jobs_raw = scraper_status.get("queued_jobs")
@@ -1580,18 +1585,15 @@ def _build_system_errors() -> list[dict[str, object]]:
     except (TypeError, ValueError):
         oldest_queue_age_seconds = None
 
-    snmp_device_count = (
-        Device.query.filter(Device.alive_check_method.in_(["snmpv2", "snmpv3"])).count()
-    )
-    offline_reasons: list[str] = []
-    if not ping_loop_running:
-        offline_reasons.append("Ping poller loop is not running.")
-    if snmp_device_count > 0 and not snmp_loop_running:
-        offline_reasons.append("SNMP poller loop is not running.")
-    if not offline_reasons:
+    snmp_device_count = Device.query.filter(
+        Device.alive_check_method.in_(["snmpv2", "snmpv3"])
+    ).count()
+    if runtime_status != "Offline":
         return []
 
-    details = list(offline_reasons)
+    details = []
+    if runtime_detail:
+        details.append(runtime_detail)
     details.append(f"Ping loop running: {'Yes' if ping_loop_running else 'No'}")
     details.append(f"SNMP loop running: {'Yes' if snmp_loop_running else 'No'}")
     details.append(f"SNMP-managed devices: {int(snmp_device_count)}")
@@ -1608,7 +1610,7 @@ def _build_system_errors() -> list[dict[str, object]]:
         {
             "event_type": "system_error",
             "title": "System Error: Poller Offline",
-            "summary": "Realtime device health confidence is degraded until poller loops recover.",
+            "summary": "Realtime device health confidence is degraded until poller heartbeats recover.",
             "details": details,
             "created_at": now_utc,
         }

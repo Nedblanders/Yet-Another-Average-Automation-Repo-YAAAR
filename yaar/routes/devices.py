@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import ipaddress
 import re
+from typing import cast
 
 from flask import (
     current_app,
@@ -13,7 +14,7 @@ from flask import (
 )
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
-from sqlalchemy import func
+from sqlalchemy import and_, case, func
 from sqlalchemy.exc import IntegrityError, OperationalError
 from werkzeug.datastructures import MultiDict
 
@@ -23,12 +24,16 @@ from yaar.device_types import DEVICE_TYPE_OTHER, normalize_device_type
 from yaar.extensions import db
 from yaar.forms import DeviceForm
 from yaar.health_checks import (
+    build_device_ping_snapshot,
+    get_ping_failure_offline_threshold,
+    get_ping_status_max_age_seconds,
     run_snmp_walk,
 )
 from yaar.ipam_service import release_device_ip, sync_device_ip_assignment
 from yaar.models import (
     Device,
     DeviceChange,
+    DeviceConfigBackup,
     DeviceInterface,
     DeviceInterfaceAddress,
     DeviceInterfaceNeighbor,
@@ -39,6 +44,7 @@ from yaar.models import (
     DeviceSnmpSample,
     DeviceSnmpWalk,
     DeviceRoute,
+    ScriptExecution,
     Site,
     SiteElement,
 )
@@ -103,6 +109,7 @@ def _populate_device_form(form: DeviceForm, device: Device | None = None) -> Non
         if not form.is_submitted():
             form.device_type.data = DEVICE_TYPE_OTHER
             form.alive_check_method.data = "ping"
+            form.poller_group.data = "default"
             form.snmp_port.data = 161
             form.device_criticality.data = 3
             form.script_execution_enabled.data = False
@@ -133,6 +140,7 @@ def _populate_device_form(form: DeviceForm, device: Device | None = None) -> Non
     form.site_id.data = device.site_id or 0
     form.device_criticality.data = max(1, min(5, int(device.criticality or 3)))
     form.alive_check_method.data = device.alive_check_method or "ping"
+    form.poller_group.data = (device.poller_group or "default").strip() or "default"
     form.snmp_port.data = device.snmp_port or 161
     form.snmp_v3_user.data = device.snmp_v3_user or ""
     form.snmp_v3_auth_protocol.data = device.snmp_v3_auth_protocol or "none"
@@ -162,6 +170,7 @@ def _apply_device_form(device: Device, form: DeviceForm) -> None:
             "status",
             "criticality",
             "alive_check_method",
+            "poller_group",
             "snmp_port",
             "script_execution_enabled",
             "ssh_username",
@@ -200,6 +209,7 @@ def _apply_device_form(device: Device, form: DeviceForm) -> None:
     device.criticality = max(1, min(5, parsed_criticality))
     device.site_id = form.site_id.data or None
     device.alive_check_method = form.alive_check_method.data or "ping"
+    device.poller_group = ((form.poller_group.data or "").strip() or "default")
     device.snmp_port = form.snmp_port.data or 161
     if form.snmp_community.data:
         device.snmp_community = form.snmp_community.data.strip()
@@ -214,10 +224,15 @@ def _apply_device_form(device: Device, form: DeviceForm) -> None:
         device.snmp_v3_auth_key = form.snmp_v3_auth_key.data.strip()
     if form.snmp_v3_priv_key.data:
         device.snmp_v3_priv_key = form.snmp_v3_priv_key.data.strip()
-    if (
-        current_user.is_authenticated
-        and bool(getattr(current_user, "is_admin", False))
-    ):
+    can_manage_scripts = False
+    try:
+        can_manage_scripts = bool(
+            current_user.is_authenticated
+            and bool(getattr(current_user, "is_admin", False))
+        )
+    except Exception:
+        can_manage_scripts = False
+    if can_manage_scripts:
         device.script_execution_enabled = bool(form.script_execution_enabled.data)
     device.ssh_username = (form.ssh_username.data or "").strip() or None
     if form.ssh_password.data:
@@ -290,6 +305,7 @@ def _device_form_payload_from_device(device: Device) -> dict[str, str]:
         "status": device.status or "Unknown",
         "device_criticality": str(max(1, min(5, int(device.criticality or 3)))),
         "alive_check_method": device.alive_check_method or "ping",
+        "poller_group": (device.poller_group or "default").strip() or "default",
         "snmp_port": str(device.snmp_port or 161),
         "snmp_community": "",
         "snmp_v3_user": device.snmp_v3_user or "",
@@ -507,6 +523,52 @@ def _queue_device_poll_job(
         scheduled_for=datetime.utcnow(),
         priority=priority,
     )
+
+
+def _queue_device_monitoring_jobs(
+    device: Device,
+    *,
+    reason_prefix: str,
+    priority: int = 50,
+) -> dict[str, bool]:
+    method = (device.alive_check_method or "ping").strip().lower()
+    if method in {"snmpv2", "snmpv3"}:
+        job_specs = (
+            ("snmp", f"{reason_prefix}_snmp_poll", priority),
+            ("inventory", f"{reason_prefix}_inventory_poll", max(0, priority - 5)),
+        )
+    else:
+        job_specs = (("ping", f"{reason_prefix}_ping_poll", priority),)
+    results: dict[str, bool] = {}
+    for task_key, task_name, task_priority in job_specs:
+        results[task_key] = _queue_device_poll_job(
+            device.id,
+            task_key,
+            task_name,
+            priority=task_priority,
+        )
+    return results
+
+
+def _complete_pending_ipam_enrollment(device: Device) -> tuple[bool, str | None]:
+    """Mark a pending IPAM device as managed once its monitoring method is valid."""
+    if device.normalized_enrollment_source != "ipam" or bool(device.enrollment_completed):
+        return False, None
+
+    method = (device.alive_check_method or "ping").strip().lower()
+    if method == "snmpv3":
+        if not device.snmp_v3_user:
+            return False, None
+        task_key = "snmp"
+    elif method == "snmpv2":
+        if not (device.snmp_secret_id or device.snmp_community_encrypted):
+            return False, None
+        task_key = "snmp"
+    else:
+        task_key = "ping"
+
+    device.enrollment_completed = True
+    return True, task_key
 
 
 def _validate_ip_address(ip_address: str) -> str | None:
@@ -826,6 +888,406 @@ def _interface_status(
     if admin_status == 3:
         return "Testing", "text-warning"
     return "Unknown", "text-muted"
+
+
+def _device_manager_alive_source(device: Device) -> str:
+    method = (device.alive_check_method or "").lower()
+    if method == "snmpv2":
+        return "SNMPv2"
+    if method == "snmpv3":
+        return "SNMPv3"
+    return "Ping"
+
+
+def _build_device_manager_search_text(
+    device: Device,
+    summary: dict[str, object],
+    *,
+    status: str,
+) -> str:
+    alerts = summary.get("alerts") if isinstance(summary, dict) else []
+    interface_states = (
+        summary.get("interface_states") if isinstance(summary, dict) else {}
+    )
+    if not isinstance(interface_states, dict):
+        interface_states = {}
+    search_parts = [
+        device.hostname or "",
+        device.ip_address or "",
+        device.manufacturer or "",
+        device.model or "",
+        device.site.name if device.site else "",
+        status,
+        device.serial_number or "",
+        device.firmware_version or "",
+        str(summary.get("uptime") or ""),
+        (
+            ""
+            if summary.get("average_latency_ms") is None
+            else str(summary.get("average_latency_ms"))
+        ),
+        str(summary.get("alive_source") or ""),
+        str(summary.get("last_seen") or ""),
+        str(summary.get("recent_ping_failures") or 0),
+        str(summary.get("interface_total") or 0),
+        str(interface_states.get("up") or 0),
+        str(interface_states.get("down") or 0),
+        str(interface_states.get("admin_down") or 0),
+        str(interface_states.get("testing") or 0),
+        str(interface_states.get("dormant") or 0),
+        str(interface_states.get("unknown") or 0),
+        " ".join(str(item or "") for item in alerts if str(item or "").strip()),
+        device.normalized_enrollment_source,
+        "pending enrollment" if not device.enrollment_completed else "enrollment complete",
+    ]
+    return " ".join(part for part in search_parts if str(part).strip())
+
+
+def _build_device_manager_context(
+    devices: list[Device],
+) -> tuple[dict[str, int], dict[int, dict[str, object]], set[int]]:
+    status_counts = {
+        "Online": 0,
+        "Offline": 0,
+        "Warning": 0,
+        "Maintenance": 0,
+        "Unknown": 0,
+    }
+    snmpv2_count = 0
+    snmpv3_count = 0
+    waiting_onboarding_count = 0
+    device_summaries: dict[int, dict[str, object]] = {}
+    device_ids: list[int] = []
+
+    for device in devices:
+        device_ids.append(device.id)
+        status = (device.status or "Unknown").strip() or "Unknown"
+        if status in status_counts:
+            status_counts[status] += 1
+        else:
+            status_counts["Unknown"] += 1
+        method = (device.alive_check_method or "").lower()
+        if method == "snmpv2":
+            snmpv2_count += 1
+        elif method == "snmpv3":
+            snmpv3_count += 1
+        if (
+            device.normalized_enrollment_source == "ipam"
+            and not bool(device.enrollment_completed)
+        ):
+            waiting_onboarding_count += 1
+        device_summaries[device.id] = {
+            "status": status,
+            "uptime": device.system_uptime_display,
+            "average_latency_ms": None,
+            "recent_ping_failures": 0,
+            "ping_online": None,
+            "alerts": [],
+            "alerts_count": 0,
+            "interface_total": 0,
+            "interface_states": {
+                "up": 0,
+                "down": 0,
+                "admin_down": 0,
+                "testing": 0,
+                "dormant": 0,
+                "unknown": 0,
+            },
+            "last_seen": device.last_updated.strftime("%Y-%m-%d %H:%M")
+            if device.last_updated
+            else "-",
+            "alive_source": _device_manager_alive_source(device),
+            "search_text": "",
+        }
+
+    ping_summary_max_age = current_app.config.get("PING_SUMMARY_MAX_AGE_SECONDS")
+    if isinstance(ping_summary_max_age, (int, float)):
+        ping_summary_max_age = float(ping_summary_max_age)
+    else:
+        ping_summary_max_age = None
+    if not ping_summary_max_age or ping_summary_max_age <= 0:
+        ping_summary_max_age = get_ping_status_max_age_seconds(current_app.config)
+    summary_now = datetime.utcnow()
+    ping_failure_threshold = get_ping_failure_offline_threshold(current_app.config)
+    ping_alert_window_seconds = 300
+    ping_alert_window_start = summary_now - timedelta(seconds=ping_alert_window_seconds)
+    ping_loss_threshold_pct = 20.0
+    latency_high_threshold = float(
+        current_app.config.get("LATENCY_HIGH_THRESHOLD_MS", 0) or 0
+    )
+    snmp_interval_seconds = max(
+        1,
+        int(current_app.config.get("SNMP_SCRAPE_INTERVAL", 30) or 30),
+    )
+    snmp_alert_window_seconds = max(ping_alert_window_seconds, snmp_interval_seconds * 2)
+    snmp_alert_window_start = summary_now - timedelta(seconds=snmp_alert_window_seconds)
+    recent_ping_metrics: dict[int, dict[str, object]] = {}
+    recent_snmp_metrics: dict[int, dict[str, int]] = {}
+
+    if device_ids:
+        interfaces = DeviceInterface.query.filter(
+            DeviceInterface.device_id.in_(device_ids)
+        ).all()
+        for interface in interfaces:
+            summary = device_summaries.get(interface.device_id)
+            if not summary or interface.is_monitored is False:
+                continue
+            states = summary.get("interface_states")
+            if not isinstance(states, dict):
+                continue
+            status_label, _status_class = _interface_status(
+                interface.admin_status,
+                interface.oper_status,
+            )
+            summary["interface_total"] = int(summary.get("interface_total") or 0) + 1
+            if status_label == "Up":
+                states["up"] = int(states.get("up") or 0) + 1
+            elif status_label == "Down":
+                states["down"] = int(states.get("down") or 0) + 1
+            elif status_label == "Admin Down":
+                states["admin_down"] = int(states.get("admin_down") or 0) + 1
+            elif status_label == "Testing":
+                states["testing"] = int(states.get("testing") or 0) + 1
+            elif status_label == "Dormant":
+                states["dormant"] = int(states.get("dormant") or 0) + 1
+            else:
+                states["unknown"] = int(states.get("unknown") or 0) + 1
+
+        high_latency_condition = and_(
+            DevicePingSample.success.is_(True),
+            DevicePingSample.latency_ms.isnot(None),
+            DevicePingSample.latency_ms >= latency_high_threshold,
+        )
+        recent_ping_rows = (
+            db.session.query(
+                DevicePingSample.device_id,
+                func.count(DevicePingSample.id),
+                func.sum(
+                    case((DevicePingSample.success.is_(False), 1), else_=0)
+                ),
+                func.sum(
+                    case(
+                        (high_latency_condition, 1),
+                        else_=0,
+                    )
+                ),
+                func.max(
+                    case(
+                        (high_latency_condition, DevicePingSample.latency_ms),
+                        else_=None,
+                    )
+                ),
+            )
+            .filter(
+                DevicePingSample.device_id.in_(device_ids),
+                DevicePingSample.collected_at >= ping_alert_window_start,
+            )
+            .group_by(DevicePingSample.device_id)
+            .all()
+        )
+        for (
+            device_id,
+            sample_total,
+            failed_total,
+            high_latency_total,
+            peak_latency_ms,
+        ) in recent_ping_rows:
+            total = int(sample_total or 0)
+            failures = int(failed_total or 0)
+            high_latency_samples = int(high_latency_total or 0)
+            recent_ping_metrics[int(device_id)] = {
+                "sample_total": total,
+                "failed_total": failures,
+                "loss_pct": (failures / total * 100.0) if total > 0 else 0.0,
+                "high_latency_total": high_latency_samples,
+                "peak_latency_ms": (
+                    round(float(peak_latency_ms), 2)
+                    if isinstance(peak_latency_ms, (int, float))
+                    else None
+                ),
+            }
+
+        recent_snmp_rows = (
+            db.session.query(
+                DeviceSnmpSample.device_id,
+                func.sum(case((DeviceSnmpSample.success.is_(False), 1), else_=0)),
+                func.sum(case((DeviceSnmpSample.success.is_(True), 1), else_=0)),
+            )
+            .filter(
+                DeviceSnmpSample.device_id.in_(device_ids),
+                DeviceSnmpSample.collected_at >= snmp_alert_window_start,
+            )
+            .group_by(DeviceSnmpSample.device_id)
+            .all()
+        )
+        for device_id, failure_total, success_total in recent_snmp_rows:
+            recent_snmp_metrics[int(device_id)] = {
+                "failed_total": int(failure_total or 0),
+                "success_total": int(success_total or 0),
+            }
+
+    learned_device_ids: set[int] = {
+        int(device.id) for device in devices if device.last_snmp_poll_at is not None
+    }
+
+    for device in devices:
+        summary = device_summaries.get(device.id)
+        if not summary:
+            continue
+        ping_state = build_device_ping_snapshot(
+            device,
+            max_age_seconds=ping_summary_max_age,
+            now=summary_now,
+        )
+        summary["average_latency_ms"] = (
+            round(float(ping_state.latency_ms), 2)
+            if isinstance(ping_state.latency_ms, (int, float))
+            else None
+        )
+        summary["recent_ping_failures"] = (
+            int(ping_state.consecutive_failures)
+            if ping_state.is_recent and ping_state.success is not True
+            else 0
+        )
+        summary["ping_online"] = ping_state.success if ping_state.is_recent else None
+        ping_metrics = recent_ping_metrics.get(device.id, {})
+        recent_ping_total = int(ping_metrics.get("sample_total") or 0)
+        recent_ping_failed = int(ping_metrics.get("failed_total") or 0)
+        recent_ping_loss_pct = float(ping_metrics.get("loss_pct") or 0.0)
+        high_latency_samples = int(ping_metrics.get("high_latency_total") or 0)
+        peak_latency_ms = ping_metrics.get("peak_latency_ms")
+        summary["recent_ping_sample_total"] = recent_ping_total
+        summary["recent_ping_loss_pct"] = round(recent_ping_loss_pct, 1)
+        summary["high_latency_samples"] = high_latency_samples
+        summary["peak_latency_ms"] = peak_latency_ms
+        snmp_metrics = recent_snmp_metrics.get(device.id, {})
+        recent_snmp_failures = int(snmp_metrics.get("failed_total") or 0)
+        recent_snmp_successes = int(snmp_metrics.get("success_total") or 0)
+        summary["recent_snmp_failures"] = recent_snmp_failures
+        states = summary.get("interface_states")
+        down_count = int(states.get("down") or 0) if isinstance(states, dict) else 0
+        alerts: list[str] = []
+        status = str(summary.get("status") or "Unknown").strip() or "Unknown"
+        if not ping_state.is_recent:
+            alerts.append("No recent ping result")
+        elif (
+            ping_state.success is False
+            and int(ping_state.consecutive_failures or 0) >= ping_failure_threshold
+        ):
+            alerts.append(
+                f"No ping response ({int(ping_state.consecutive_failures or 0)} consecutive failures)"
+            )
+        if recent_ping_total >= 3 and recent_ping_loss_pct >= ping_loss_threshold_pct:
+            alerts.append(
+                "Ping loss "
+                f"{recent_ping_loss_pct:.0f}% in last 5m "
+                f"({recent_ping_failed}/{recent_ping_total} failed)"
+            )
+        if high_latency_samples > 0 and latency_high_threshold > 0:
+            peak_text = (
+                f", peak {float(peak_latency_ms):.1f} ms"
+                if isinstance(peak_latency_ms, (int, float))
+                else ""
+            )
+            alerts.append(
+                f"{high_latency_samples} latency spikes >= {latency_high_threshold:.0f} ms in last 5m{peak_text}"
+            )
+        if (
+            (device.alive_check_method or "").strip().lower() in {"snmpv2", "snmpv3"}
+            and recent_snmp_failures > 0
+        ):
+            if recent_snmp_successes == 0:
+                alerts.append("No recent SNMP response")
+            else:
+                alerts.append(
+                    f"{recent_snmp_failures} SNMP poll failures in last {max(1, snmp_alert_window_seconds // 60)}m"
+                )
+        if down_count:
+            alerts.append(f"{down_count} monitored interfaces down")
+        summary["alerts"] = alerts
+        summary["alerts_count"] = len(alerts)
+        summary["search_text"] = _build_device_manager_search_text(
+            device,
+            summary,
+            status=status,
+        )
+
+    managed_count = max(0, len(devices) - waiting_onboarding_count)
+    device_stats = {
+        "total": len(devices),
+        "online": status_counts["Online"],
+        "offline": status_counts["Offline"],
+        "warning": status_counts["Warning"],
+        "maintenance": status_counts["Maintenance"],
+        "unknown": status_counts["Unknown"],
+        "attention": (
+            status_counts["Warning"]
+            + status_counts["Maintenance"]
+            + status_counts["Unknown"]
+        ),
+        "snmpv2": snmpv2_count,
+        "snmpv3": snmpv3_count,
+        "managed": managed_count,
+        "waiting_onboarding": waiting_onboarding_count,
+    }
+    return device_stats, device_summaries, learned_device_ids
+
+
+def _serialize_device_manager_snapshot(
+    device: Device,
+    summary: dict[str, object] | None,
+) -> dict[str, object]:
+    summary = summary or {}
+    interface_states = summary.get("interface_states")
+    if not isinstance(interface_states, dict):
+        interface_states = {
+            "up": 0,
+            "down": 0,
+            "admin_down": 0,
+            "testing": 0,
+            "dormant": 0,
+            "unknown": 0,
+        }
+    alerts = summary.get("alerts")
+    if not isinstance(alerts, list):
+        alerts = []
+    return {
+        "id": int(device.id),
+        "hostname": device.hostname,
+        "ip_address": device.ip_address,
+        "manufacturer": device.manufacturer or "-",
+        "model": device.model or "-",
+        "site_label": device.site.name if device.site else "-",
+        "site_filter_label": device.site.name if device.site else "Unassigned",
+        "status": str(summary.get("status") or device.status or "Unknown"),
+        "alive_check_method": device.alive_check_method or "ping",
+        "serial_number": device.serial_number or "",
+        "firmware_version": device.firmware_version or "",
+        "enrollment_source": device.normalized_enrollment_source,
+        "enrollment_completed": bool(device.enrollment_completed),
+        "summary": {
+            "uptime": summary.get("uptime"),
+            "average_latency_ms": summary.get("average_latency_ms"),
+            "recent_ping_failures": int(summary.get("recent_ping_failures") or 0),
+            "ping_online": summary.get("ping_online"),
+            "alerts": alerts,
+            "alerts_count": int(summary.get("alerts_count") or 0),
+            "interface_total": int(summary.get("interface_total") or 0),
+            "interface_states": {
+                "up": int(interface_states.get("up") or 0),
+                "down": int(interface_states.get("down") or 0),
+                "admin_down": int(interface_states.get("admin_down") or 0),
+                "testing": int(interface_states.get("testing") or 0),
+                "dormant": int(interface_states.get("dormant") or 0),
+                "unknown": int(interface_states.get("unknown") or 0),
+            },
+            "last_seen": str(summary.get("last_seen") or "-"),
+            "alive_source": str(
+                summary.get("alive_source") or _device_manager_alive_source(device)
+            ),
+            "search_text": str(summary.get("search_text") or ""),
+        },
+    }
 
 
 _ROUTE_PROTO_CODE_NAME = {
@@ -1195,23 +1657,23 @@ def _select_latest_snmp_sample(device_id: int) -> DeviceSnmpSample | None:
     return None
 
 
-def _select_latest_snmp_attempt(device_id: int) -> DeviceSnmpSample | None:
-    query = (
-        DeviceSnmpSample.query.filter_by(device_id=device_id)
-        .order_by(DeviceSnmpSample.collected_at.desc())
+def _inventory_stale_cutoff(device: Device) -> datetime | None:
+    latest_inventory_at = device.last_inventory_success_at or device.last_inventory_poll_at
+    if latest_inventory_at is None:
+        return None
+    inventory_interval = max(
+        60,
+        int(current_app.config.get("SNMP_INVENTORY_INTERVAL_SECONDS", 900) or 900),
     )
-    batch_size = 500
-    max_batches = 20
-    offset = 0
-    for _ in range(max_batches):
-        batch = query.offset(offset).limit(batch_size).all()
-        if not batch:
-            break
-        for sample in batch:
-            if _has_snmp_attempt(sample):
-                return sample
-        offset += batch_size
-    return None
+    inventory_timeout = max(
+        1,
+        int(current_app.config.get("SNMP_INVENTORY_TIMEOUT_SECONDS", 10) or 10),
+    )
+    configured_retries = int(current_app.config.get("SNMP_INVENTORY_RETRIES", -1) or -1)
+    inventory_retries = configured_retries if configured_retries >= 0 else 1
+    grace_seconds = max(30, inventory_timeout * max(1, inventory_retries) + 10)
+    grace_seconds = min(grace_seconds, max(30, int(inventory_interval / 2)))
+    return latest_inventory_at - timedelta(seconds=grace_seconds)
 
 
 def _require_admin() -> ResponseReturnValue | None:
@@ -1407,15 +1869,11 @@ def _interface_availability_value(
 
 
 def _build_interface_history_context(
-    device_id: int,
-    if_index: int,
+    interface_id: int,
     args,
 ) -> dict[str, object]:
     start, end, range_key, start_raw, end_raw = _build_time_filter(args)
-    query = DeviceInterfaceSample.query.filter_by(
-        device_id=device_id,
-        if_index=if_index,
-    )
+    query = DeviceInterfaceSample.query.filter_by(interface_id=interface_id)
     if start:
         query = query.filter(DeviceInterfaceSample.collected_at >= start)
     if end:
@@ -1583,214 +2041,9 @@ def device_manager():
         flash("Device not added. Resolve the highlighted fields.", "warning")
 
     devices = Device.query.order_by(Device.hostname).all()
-    status_counts = {
-        "Online": 0,
-        "Offline": 0,
-        "Warning": 0,
-        "Maintenance": 0,
-        "Unknown": 0,
-    }
-    snmpv2_count = 0
-    snmpv3_count = 0
-    waiting_onboarding_count = 0
-    for device in devices:
-        status = (device.status or "Unknown").strip() or "Unknown"
-        if status in status_counts:
-            status_counts[status] += 1
-        else:
-            status_counts["Unknown"] += 1
-        method = (device.alive_check_method or "").lower()
-        if method == "snmpv2":
-            snmpv2_count += 1
-        elif method == "snmpv3":
-            snmpv3_count += 1
-        if (
-            device.normalized_enrollment_source == "ipam"
-            and not bool(device.enrollment_completed)
-        ):
-            waiting_onboarding_count += 1
-    managed_count = max(0, len(devices) - waiting_onboarding_count)
-    device_stats = {
-        "total": len(devices),
-        "online": status_counts["Online"],
-        "offline": status_counts["Offline"],
-        "warning": status_counts["Warning"],
-        "maintenance": status_counts["Maintenance"],
-        "unknown": status_counts["Unknown"],
-        "attention": (
-            status_counts["Warning"]
-            + status_counts["Maintenance"]
-            + status_counts["Unknown"]
-        ),
-        "snmpv2": snmpv2_count,
-        "snmpv3": snmpv3_count,
-        "managed": managed_count,
-        "waiting_onboarding": waiting_onboarding_count,
-    }
-    device_summaries: dict[int, dict[str, object]] = {}
-    device_ids: list[int] = []
-    for device in devices:
-        device_ids.append(device.id)
-        method = (device.alive_check_method or "").lower()
-        if method == "snmpv2":
-            alive_source = "SNMPv2"
-        elif method == "snmpv3":
-            alive_source = "SNMPv3"
-        else:
-            alive_source = "Ping"
-        device_summaries[device.id] = {
-            "uptime": device.system_uptime_display,
-            "average_latency_ms": None,
-            "recent_ping_failures": 0,
-            "ping_online": None,
-            "alerts": [],
-            "alerts_count": 0,
-            "interface_total": 0,
-            "interface_states": {
-                "up": 0,
-                "down": 0,
-                "admin_down": 0,
-                "testing": 0,
-                "dormant": 0,
-                "unknown": 0,
-            },
-            "last_seen": device.last_updated.strftime("%Y-%m-%d %H:%M")
-            if device.last_updated
-            else "-",
-            "alive_source": alive_source,
-        }
-    if device_ids:
-        interfaces = DeviceInterface.query.filter(
-            DeviceInterface.device_id.in_(device_ids)
-        ).all()
-        for interface in interfaces:
-            summary = device_summaries.get(interface.device_id)
-            if not summary:
-                continue
-            if interface.is_monitored is False:
-                continue
-            states = summary.get("interface_states")
-            if not isinstance(states, dict):
-                continue
-            status_label, _status_class = _interface_status(
-                interface.admin_status,
-                interface.oper_status,
-            )
-            summary["interface_total"] = int(summary.get("interface_total") or 0) + 1
-            if status_label == "Up":
-                states["up"] = int(states.get("up") or 0) + 1
-            elif status_label == "Down":
-                states["down"] = int(states.get("down") or 0) + 1
-            elif status_label == "Admin Down":
-                states["admin_down"] = int(states.get("admin_down") or 0) + 1
-            elif status_label == "Testing":
-                states["testing"] = int(states.get("testing") or 0) + 1
-            elif status_label == "Dormant":
-                states["dormant"] = int(states.get("dormant") or 0) + 1
-            else:
-                states["unknown"] = int(states.get("unknown") or 0) + 1
-    learned_device_ids: set[int] = set()
-    latency_values: dict[int, list[float]] = {}
-    recent_ping_failure_counts: dict[int, int] = {}
-    ping_sample_counts: dict[int, int] = {}
-    ping_state_resolved: set[int] = set()
-    latency_window = 20
-    ping_interval_seconds = max(
-        1,
-        int(current_app.config.get("PING_POLL_INTERVAL_SECONDS", 3) or 3),
+    device_stats, device_summaries, learned_device_ids = _build_device_manager_context(
+        devices
     )
-    ping_summary_max_age = current_app.config.get("PING_SUMMARY_MAX_AGE_SECONDS")
-    if isinstance(ping_summary_max_age, (int, float)):
-        ping_summary_max_age = float(ping_summary_max_age)
-    else:
-        ping_summary_max_age = None
-    if not ping_summary_max_age or ping_summary_max_age <= 0:
-        ping_summary_max_age = float(max(10, ping_interval_seconds * 3))
-    summary_now = datetime.utcnow()
-    sample_query = DeviceSnmpSample.query.order_by(
-        DeviceSnmpSample.collected_at.desc()
-    )
-    batch_size = 1000
-    max_batches = 10
-    offset = 0
-    for _ in range(max_batches):
-        batch = sample_query.offset(offset).limit(batch_size).all()
-        if not batch:
-            break
-        for sample in batch:
-            summary = device_summaries.get(sample.device_id)
-            if _has_snmp_payload(sample):
-                learned_device_ids.add(sample.device_id)
-            if not summary or not isinstance(sample.data, dict):
-                continue
-            if not summary.get("uptime"):
-                uptime_value = _format_snmp_uptime(sample.data.get("sysUpTime"))
-                if uptime_value:
-                    summary["uptime"] = uptime_value
-        offset += batch_size
-
-    ping_query = DevicePingSample.query.order_by(DevicePingSample.collected_at.desc())
-    offset = 0
-    for _ in range(max_batches):
-        batch = ping_query.offset(offset).limit(batch_size).all()
-        if not batch:
-            break
-        for sample in batch:
-            summary = device_summaries.get(sample.device_id)
-            if not summary:
-                continue
-            sample_age_seconds = None
-            if sample.collected_at:
-                sample_age_seconds = (summary_now - sample.collected_at).total_seconds()
-            is_recent_ping = bool(
-                sample_age_seconds is not None
-                and sample_age_seconds <= ping_summary_max_age
-            )
-            if sample.device_id not in ping_state_resolved:
-                summary["ping_online"] = bool(sample.success) if is_recent_ping else None
-                ping_state_resolved.add(sample.device_id)
-            sample_count = int(ping_sample_counts.get(sample.device_id, 0))
-            if sample_count >= latency_window or not is_recent_ping:
-                continue
-            ping_sample_counts[sample.device_id] = sample_count + 1
-            if sample.success is False:
-                recent_ping_failure_counts[sample.device_id] = (
-                    int(recent_ping_failure_counts.get(sample.device_id, 0)) + 1
-                )
-            if isinstance(sample.latency_ms, (int, float)) and sample.success is not False:
-                values = latency_values.setdefault(sample.device_id, [])
-                values.append(float(sample.latency_ms))
-        offset += batch_size
-    for device in devices:
-        summary = device_summaries.get(device.id)
-        if not summary:
-            continue
-        values = latency_values.get(device.id) or []
-        summary["average_latency_ms"] = (
-            round(sum(values) / len(values), 2) if values else None
-        )
-        summary["recent_ping_failures"] = int(
-            recent_ping_failure_counts.get(device.id, 0)
-        )
-        states = summary.get("interface_states")
-        down_count = 0
-        admin_down_count = 0
-        if isinstance(states, dict):
-            down_count = int(states.get("down") or 0)
-            admin_down_count = int(states.get("admin_down") or 0)
-        alerts: list[str] = []
-        status = (device.status or "Unknown").strip() or "Unknown"
-        if status in {"Offline", "Warning", "Maintenance", "Unknown"}:
-            alerts.append(f"Status {status}")
-        if down_count:
-            alerts.append(f"{down_count} interfaces down")
-        if admin_down_count:
-            alerts.append(f"{admin_down_count} interfaces admin down")
-        recent_ping_failures = int(summary.get("recent_ping_failures") or 0)
-        if recent_ping_failures:
-            alerts.append(f"{recent_ping_failures} recent ping failures")
-        summary["alerts"] = alerts
-        summary["alerts_count"] = len(alerts)
     return render_template(
         "device_manager.html",
         devices=devices,
@@ -1801,15 +2054,58 @@ def device_manager():
     )
 
 
+@bp.route("/device_manager/live_snapshot", methods=["GET"])
+def device_manager_live_snapshot():
+    raw_ids = (request.args.get("ids") or "").strip()
+    requested_ids: list[int] = []
+    if raw_ids:
+        for raw_value in raw_ids.split(","):
+            raw_value = raw_value.strip()
+            if not raw_value:
+                continue
+            try:
+                requested_ids.append(int(raw_value))
+            except (TypeError, ValueError):
+                continue
+    query = Device.query.order_by(Device.hostname.asc(), Device.id.asc())
+    if requested_ids:
+        query = query.filter(Device.id.in_(requested_ids))
+    devices = query.all()
+    _device_stats, device_summaries, _learned_device_ids = _build_device_manager_context(
+        devices
+    )
+    return jsonify(
+        {
+            "ok": True,
+            "devices": [
+                _serialize_device_manager_snapshot(
+                    device,
+                    device_summaries.get(device.id),
+                )
+                for device in devices
+            ],
+        }
+    )
+
+
 @bp.route("/device_manager/<int:device_id>/edit", methods=["GET", "POST"])
 def edit_device(device_id: int):
     device = Device.query.get_or_404(device_id)
     form = DeviceForm()
     _populate_device_form(form, device)
     previous_ip_address = device.ip_address
+    pending_ipam_before_save = (
+        device.normalized_enrollment_source == "ipam"
+        and not bool(device.enrollment_completed)
+    )
 
     if form.validate_on_submit():
         _apply_device_form(device, form)
+        enrollment_completed = False
+        if pending_ipam_before_save:
+            enrollment_completed, _enrollment_task_key = _complete_pending_ipam_enrollment(
+                device
+            )
         conflicts = _find_device_conflicts(device)
         if conflicts:
             db.session.rollback()
@@ -1835,7 +2131,29 @@ def edit_device(device_id: int):
                 if previous_ip_address and previous_ip_address != device.ip_address:
                     _release_ipam_assignment(previous_ip_address)
                 _sync_ipam_assignment(device.ip_address, device.hostname)
-                flash("Device updated.", "success")
+                if enrollment_completed:
+                    queued_results = _queue_device_monitoring_jobs(
+                        device,
+                        reason_prefix="ipam_enrollment",
+                        priority=80,
+                    )
+                    if queued_results and all(queued_results.values()):
+                        flash(
+                            "Device updated. Pending IPAM enrollment completed.",
+                            "success",
+                        )
+                    elif any(queued_results.values()):
+                        flash(
+                            "Device updated and IPAM enrollment completed, but not every initial monitoring job could be queued.",
+                            "warning",
+                        )
+                    else:
+                        flash(
+                            "Device updated and IPAM enrollment completed, but the initial monitoring job could not be queued.",
+                            "warning",
+                        )
+                else:
+                    flash("Device updated.", "success")
                 emit_device_update(device.id, "settings")
                 return redirect(url_for("main.device_manager"))
 
@@ -1897,12 +2215,9 @@ def complete_ipam_enrollment(device_id: int):
                     ):
                         _release_ipam_assignment(previous_ip_address)
                     _sync_ipam_assignment(device.ip_address, device.hostname)
-                    method = (device.alive_check_method or "ping").lower()
-                    task_key = "snmp" if method in {"snmpv2", "snmpv3"} else "ping"
-                    _queue_device_poll_job(
-                        device.id,
-                        task_key,
-                        f"ipam_enrollment_{task_key}_poll",
+                    _queue_device_monitoring_jobs(
+                        device,
+                        reason_prefix="ipam_enrollment",
                         priority=80,
                     )
                     flash(
@@ -1940,8 +2255,7 @@ def delete_device(device_id: int):
 @bp.route("/device_manager/<int:device_id>/ping", methods=["POST"])
 def ping_device(device_id: int):
     device = Device.query.get_or_404(device_id)
-    method = (device.alive_check_method or "ping").lower()
-    task_key = "snmp" if method in {"snmpv2", "snmpv3"} else "ping"
+    task_key = "ping"
     queued = _queue_device_poll_job(
         device.id,
         task_key,
@@ -1950,10 +2264,7 @@ def ping_device(device_id: int):
     if not queued:
         flash("Database is busy. Please retry the request.", "warning")
     else:
-        if task_key == "snmp":
-            flash(f"SNMP poll queued for {device.ip_address}.", "info")
-        else:
-            flash(f"Ping queued for {device.ip_address}.", "info")
+        flash(f"Ping queued for {device.ip_address}.", "info")
     return redirect(url_for("main.device_manager"))
 
 
@@ -1972,12 +2283,12 @@ def learn_device(device_id: int):
         flash("SNMP community not configured for this device.", "warning")
         return redirect(url_for("main.device_manager"))
 
-    queued = _queue_device_poll_job(
-        device.id,
-        "snmp",
-        "manual_snmp_learn",
+    queued_results = _queue_device_monitoring_jobs(
+        device,
+        reason_prefix="manual_learn",
+        priority=70,
     )
-    if not queued:
+    if not queued_results or not any(queued_results.values()):
         flash("Database is busy. Please retry the request.", "warning")
     else:
         flash(
@@ -2014,12 +2325,12 @@ def relearn_device(device_id: int):
             flash("SNMP community decrypt failed.", "warning")
             return redirect(url_for("main.device_manager"))
 
-    queued = _queue_device_poll_job(
-        device.id,
-        "snmp",
-        "manual_snmp_relearn",
+    queued_results = _queue_device_monitoring_jobs(
+        device,
+        reason_prefix="manual_relearn",
+        priority=70,
     )
-    if not queued:
+    if not queued_results or not any(queued_results.values()):
         flash("Database is busy. Please retry the request.", "warning")
     else:
         flash(
@@ -2380,19 +2691,27 @@ def snmp_onboard_enroll():
 
     _sync_ipam_assignment(device.ip_address, device.hostname)
 
-    queued = _queue_device_poll_job(
-        device.id,
-        "snmp",
-        "onboarding_snmp_poll",
+    queued_results = _queue_device_monitoring_jobs(
+        device,
+        reason_prefix="onboarding",
         priority=100,
     )
+    queued = any(queued_results.values()) if queued_results else False
     if not queued:
         current_app.logger.warning(
-            "Failed to queue immediate onboarding SNMP poll for device %s.",
+            "Failed to queue immediate onboarding monitoring jobs for device %s.",
             device.id,
         )
 
-    return jsonify({"ok": True, "queued_poll": queued})
+    return jsonify(
+        {
+            "ok": True,
+            "queued_poll": queued,
+            "queued_tasks": sorted(
+                task_key for task_key, task_ok in queued_results.items() if task_ok
+            ),
+        }
+    )
 
 
 @bp.route("/device_manager/<int:device_id>/snmp", methods=["GET"])
@@ -2431,6 +2750,15 @@ def snmp_data(device_id: int):
 @bp.route("/device/<int:device_id>", methods=["GET"])
 def device_detail(device_id: int):
     device = Device.query.get_or_404(device_id)
+    latest_running_config_backup = (
+        DeviceConfigBackup.query.filter_by(
+            device_id=device.id,
+            source_name="running",
+            status="completed",
+        )
+        .order_by(DeviceConfigBackup.collected_at.desc(), DeviceConfigBackup.id.desc())
+        .first()
+    )
 
     latency_context = _build_latency_context(device, request.args)
     samples = latency_context["samples"]
@@ -2459,7 +2787,6 @@ def device_detail(device_id: int):
         .all()
     )
     latest_sample = _select_latest_snmp_sample(device.id)
-    latest_snmp_attempt = _select_latest_snmp_attempt(device.id)
     latest_walk = (
         DeviceSnmpWalk.query.filter_by(device_id=device.id)
         .order_by(DeviceSnmpWalk.collected_at.desc())
@@ -2537,17 +2864,7 @@ def device_detail(device_id: int):
             }
         )
 
-    interface_stale_cutoff = None
-    if latest_snmp_attempt:
-        snmp_timeout = int(current_app.config.get("SNMP_TIMEOUT_SECONDS", 1) or 1)
-        snmp_retries = int(current_app.config.get("SNMP_RETRIES", 1) or 1)
-        grace_seconds = max(2, snmp_timeout * max(1, snmp_retries) + 2)
-        snmp_interval = int(current_app.config.get("SNMP_SCRAPE_INTERVAL", 30) or 30)
-        if snmp_interval > 0:
-            grace_seconds = min(grace_seconds, max(2, int(snmp_interval / 2)))
-        interface_stale_cutoff = latest_snmp_attempt.collected_at - timedelta(
-            seconds=grace_seconds
-        )
+    interface_stale_cutoff = _inventory_stale_cutoff(device)
 
     interface_rows = []
     any_interface_stale = False
@@ -2605,7 +2922,7 @@ def device_detail(device_id: int):
         )
         if is_monitored:
             managed_interface_count += 1
-        if is_monitored and status_label in {"Down", "Admin Down"}:
+        if is_monitored and status_label == "Down":
             down_interface_count += 1
         metrics = [
             {"label": "Interface", "value": name},
@@ -2835,6 +3152,94 @@ def device_detail(device_id: int):
     if stale_interface_count:
         alert_messages.append(f"{stale_interface_count} stale interface entries")
 
+    recent_script_executions: list[dict[str, object]] = []
+    recent_execution_runs = (
+        ScriptExecution.query.order_by(ScriptExecution.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    for run in recent_execution_runs:
+        device_target = None
+        for target in run.device_targets if isinstance(run.device_targets, list) else []:
+            if not isinstance(target, dict):
+                continue
+            try:
+                target_device_id = int(target.get("device_id"))
+            except (TypeError, ValueError):
+                continue
+            if target_device_id == device.id:
+                device_target = target
+                break
+        if device_target is None:
+            continue
+        output_summary = run.output_summary if isinstance(run.output_summary, dict) else {}
+        result_target = None
+        for target in output_summary.get("targets") if isinstance(output_summary.get("targets"), list) else []:
+            if not isinstance(target, dict):
+                continue
+            try:
+                target_device_id = int(target.get("device_id"))
+            except (TypeError, ValueError):
+                continue
+            if target_device_id == device.id:
+                result_target = target
+                break
+        result_ok = (
+            bool(result_target.get("ok"))
+            if isinstance(result_target, dict) and "ok" in result_target
+            else None
+        )
+        overall_status = str(run.status or "unknown").strip().lower()
+        if result_ok is True:
+            device_status_label = "Completed"
+            device_status_class = "text-bg-success"
+        elif result_ok is False:
+            device_status_label = "Failed"
+            device_status_class = "text-bg-danger"
+        elif overall_status in {"completed"}:
+            device_status_label = "Completed"
+            device_status_class = "text-bg-success"
+        elif overall_status in {"failed"}:
+            device_status_label = "Failed"
+            device_status_class = "text-bg-danger"
+        elif overall_status in {"archive", "archived"}:
+            device_status_label = "Archived"
+            device_status_class = "text-bg-dark"
+        else:
+            device_status_label = overall_status.replace("_", " ").title() or "Unknown"
+            device_status_class = "text-bg-secondary"
+        recent_script_executions.append(
+            {
+                "id": run.id,
+                "execution_id": run.execution_id,
+                "script_name": run.script_name,
+                "script_version": run.script_version,
+                "created_at": run.created_at,
+                "duration_seconds": run.duration_seconds,
+                "runtime": run.runtime,
+                "exit_code": run.exit_code,
+                "status_label": device_status_label,
+                "status_class": device_status_class,
+                "credential_source": device_target.get("credential_source"),
+                "effective_username": device_target.get("effective_username"),
+                "message": (
+                    str(result_target.get("message") or "").strip()
+                    if isinstance(result_target, dict)
+                    else ""
+                ),
+                "command_count": (
+                    len(result_target.get("commands"))
+                    if isinstance(result_target, dict)
+                    and isinstance(result_target.get("commands"), list)
+                    else run.command_count
+                ),
+                "history_link": url_for("main.history", device_id=device.id)
+                + f"#history-run-{run.id}",
+            }
+        )
+        if len(recent_script_executions) >= 6:
+            break
+
     return render_template(
         "device_detail.html",
         device=device,
@@ -2887,29 +3292,21 @@ def device_detail(device_id: int):
         latency_refresh_seconds=latency_refresh_seconds,
         site_placement=site_placement,
         interfaces_stale=any_interface_stale,
+        recent_script_executions=recent_script_executions,
+        latest_running_config_backup=latest_running_config_backup,
     )
 
 
-@bp.route("/device/<int:device_id>/interfaces", methods=["GET"])
-def device_interfaces(device_id: int):
-    device = Device.query.get_or_404(device_id)
+def _build_device_interfaces_context(
+    device: Device,
+    args,
+) -> dict[str, object]:
     interfaces = (
         DeviceInterface.query.filter_by(device_id=device.id)
         .order_by(DeviceInterface.if_index.asc())
         .all()
     )
-    latest_snmp_attempt = _select_latest_snmp_attempt(device.id)
-    interface_stale_cutoff = None
-    if latest_snmp_attempt:
-        snmp_timeout = int(current_app.config.get("SNMP_TIMEOUT_SECONDS", 1) or 1)
-        snmp_retries = int(current_app.config.get("SNMP_RETRIES", 1) or 1)
-        grace_seconds = max(2, snmp_timeout * max(1, snmp_retries) + 2)
-        snmp_interval = int(current_app.config.get("SNMP_SCRAPE_INTERVAL", 30) or 30)
-        if snmp_interval > 0:
-            grace_seconds = min(grace_seconds, max(2, int(snmp_interval / 2)))
-        interface_stale_cutoff = latest_snmp_attempt.collected_at - timedelta(
-            seconds=grace_seconds
-        )
+    interface_stale_cutoff = _inventory_stale_cutoff(device)
     interface_options = []
     for interface in interfaces:
         is_monitored = bool(
@@ -2944,7 +3341,7 @@ def device_interfaces(device_id: int):
             }
         )
 
-    selected_if_index = _parse_int(request.args.get("if_index"))
+    selected_if_index = _parse_int(args.get("if_index"))
     if not selected_if_index and interfaces:
         selected_if_index = interfaces[0].if_index
     selected_interface = next(
@@ -3020,12 +3417,11 @@ def device_interfaces(device_id: int):
 
     if selected_if_index and selected_interface:
         history_context = _build_interface_history_context(
-            device.id,
-            selected_if_index,
-            request.args,
+            selected_interface.id,
+            args,
         )
     else:
-        _start, _end, range_key, start_raw, end_raw = _build_time_filter(request.args)
+        _start, _end, range_key, start_raw, end_raw = _build_time_filter(args)
         history_context = {
             "timestamps": [],
             "in_bps": [],
@@ -3046,41 +3442,47 @@ def device_interfaces(device_id: int):
             ),
         }
 
+    return {
+        "interfaces": interface_options,
+        "selected_interface": interface_summary,
+        "selected_if_index": selected_if_index,
+        "interface_history": history_context,
+        "range_key": history_context.get("range_key"),
+        "start_value": history_context.get("start_value"),
+        "end_value": history_context.get("end_value"),
+        "has_interface_samples": history_context.get("has_samples"),
+        "interface_refresh_seconds": history_context.get("refresh_seconds"),
+    }
+
+
+@bp.route("/device/<int:device_id>/interfaces", methods=["GET"])
+def device_interfaces(device_id: int):
+    device = Device.query.get_or_404(device_id)
+    context = _build_device_interfaces_context(device, request.args)
+
     return render_template(
         "device_interfaces.html",
         device=device,
-        interfaces=interface_options,
-        selected_interface=interface_summary,
-        selected_if_index=selected_if_index,
-        interface_history=history_context,
-        range_key=history_context.get("range_key"),
-        start_value=history_context.get("start_value"),
-        end_value=history_context.get("end_value"),
-        has_interface_samples=history_context.get("has_samples"),
-        interface_refresh_seconds=history_context.get("refresh_seconds"),
+        **context,
     )
 
 
 @bp.route("/device/<int:device_id>/interfaces/data", methods=["GET"])
 def device_interfaces_data(device_id: int):
     device = Device.query.get_or_404(device_id)
-    if_index = _parse_int(request.args.get("if_index"))
-    if not if_index:
+    selected_if_index = _parse_int(request.args.get("if_index"))
+    if not selected_if_index:
         return jsonify({"ok": False, "error": "Interface not specified."}), 400
-    interface = DeviceInterface.query.filter_by(
-        device_id=device.id,
-        if_index=if_index,
-    ).first()
-    if not interface:
+    context = _build_device_interfaces_context(device, request.args)
+    if int(context.get("selected_if_index") or 0) != selected_if_index:
         return jsonify({"ok": False, "error": "Interface not found."}), 404
-    history_context = _build_interface_history_context(
-        device.id,
-        if_index,
-        request.args,
-    )
+    history_context = cast(dict[str, object], context.get("interface_history") or {})
     return jsonify(
         {
             "ok": True,
+            "selected_if_index": context.get("selected_if_index"),
+            "selected_interface": context.get("selected_interface"),
+            "interfaces": context.get("interfaces", []),
             "timestamps": history_context.get("timestamps", []),
             "throughput_in": history_context.get("in_bps", []),
             "throughput_out": history_context.get("out_bps", []),

@@ -330,6 +330,7 @@
               <div class="col-12 col-md-4">{{ defaults_form.db_write_retry_attempts.label(class='form-label') }}{{ defaults_form.db_write_retry_attempts(class='form-control') }}</div>
               <div class="col-12 col-md-4">{{ defaults_form.db_write_retry_delay_seconds.label(class='form-label') }}{{ defaults_form.db_write_retry_delay_seconds(class='form-control') }}</div>
               <div class="col-12"><div class="form-check">{{ defaults_form.scheduler_enabled(class='form-check-input') }}{{ defaults_form.scheduler_enabled.label(class='form-check-label') }}</div></div>
+              <div class="col-12"><div class="form-check">{{ defaults_form.poll_stagger_enabled(class='form-check-input') }}{{ defaults_form.poll_stagger_enabled.label(class='form-check-label') }}</div></div>
             </div>
             <div class="mt-3">
               <button type="submit" class="btn btn-primary" name="{{ defaults_form.submit.name }}" value="1" id="saveGeneralPollerSettingsBtn">Save General Poller Settings</button>
@@ -344,6 +345,7 @@
             <div class="row g-3">
               <div class="col-12 col-md-4">{{ defaults_form.ping_interval_seconds.label(class='form-label') }}{{ defaults_form.ping_interval_seconds(class='form-control') }}</div>
               <div class="col-12 col-md-4">{{ defaults_form.ping_timeout_seconds.label(class='form-label') }}{{ defaults_form.ping_timeout_seconds(class='form-control') }}</div>
+              <div class="col-12 col-md-4">{{ defaults_form.ping_failures_offline_threshold.label(class='form-label') }}{{ defaults_form.ping_failures_offline_threshold(class='form-control') }}</div>
               <div class="col-12 col-md-4">{{ defaults_form.latency_high_threshold_ms.label(class='form-label') }}{{ defaults_form.latency_high_threshold_ms(class='form-control') }}</div>
             </div>
             <div class="mt-3">
