@@ -33,7 +33,7 @@ def load_config(
         local_config_path = get_local_config_path(base_config_path)
         if local_config_path != base_config_path:
             config_paths.append(local_config_path)
-    config.read([str(path) for path in config_paths])
+    config.read([str(path) for path in config_paths], encoding="utf-8-sig")
     return config
 
 
